@@ -1,5 +1,5 @@
 import type { RanchFeedRule } from '../../config/ranch-automation';
-import { ranchFeedRuleText, ranchMatchesFeedStage } from '../../config/ranch-automation';
+import { ranchFeedRule, ranchFeedRuleText, ranchMatchesFeedStage } from '../../config/ranch-automation';
 export {};
 
 const { rpc, inScene } = require('./transport');
@@ -359,6 +359,12 @@ function inActionScene(action: string, input: any, run: (cells: any, recipient?:
 async function prepareAction(action: string, input: any = {}, feedRule?: RanchFeedRule): Promise<any> {
     if (action === 'steal') return require('./friends').prepareSteal(input);
     if (FRIEND_INTERACTIONS.has(action)) return require('./friends').prepareInteraction(action, input);
+    // 面板上直接喂罐头（/api/ranch/feed/quote）不带规则，必须在这里按罐头类型解析当前配置，
+    // 否则报价用的是「任意阶段」兜底规则，提交时 operate 用真实配置，目标集合不同 → 签名对不上，必然报「牧场状态已变化」。
+    if (action === 'feed' && !feedRule) {
+        const { getAutomation } = require('../../models/store');
+        feedRule = ranchFeedRule(getAutomation(), input.bucketType === 2 ? 'normal' : 'organic');
+    }
     return inActionScene(action, input, async (cells, recipient) => {
         const raw = action === 'claimIllustrated' ? null : { ...await loadRaw(cells), recipient };
         const plan = await planAction(action, input, raw, undefined, feedRule);

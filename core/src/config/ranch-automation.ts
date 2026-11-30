@@ -1,6 +1,8 @@
 import { animalMap, cubMap } from './ranch-animals';
 
-const RANCH_FEED_STAGES = ['any', 'longest', 'to_production', 'near_harvest', 'stage_within'] as const;
+// stage_within（进入目标阶段前的窗口）已停用：面板不再提供，老配置会由
+// account-config 的 upgradeFeedStage() 自动升级成 stage_after。保留枚举只为兼容旧数据校验。
+const RANCH_FEED_STAGES = ['any', 'longest', 'to_production', 'near_harvest', 'stage_within', 'stage_after'] as const;
 export type RanchFeedStage = typeof RANCH_FEED_STAGES[number];
 export const RANCH_NEAR_HARVEST_MS = 10 * 60_000;
 
@@ -15,6 +17,8 @@ export const RANCH_FEED_GOAL_STAGES = [
     { value: 5, label: '成熟期结束（可收获）' },
 ] as const;
 const RANCH_FEED_GOAL_LABELS: Record<number, string> = Object.fromEntries(RANCH_FEED_GOAL_STAGES.map(row => [row.value, row.label]));
+/** stage_after 用阶段名（不带「进入」），例如「生产期」。 */
+const RANCH_FEED_STAGE_NAMES: Record<number, string> = { 2: '成长期', 3: '生产期', 4: '成熟期', 5: '可收获期' };
 
 /** 窗口口径：固定分钟，或按「当前阶段实际时长」的百分比（100% = 整个阶段）。 */
 export const RANCH_FEED_WINDOW_MODES = ['minutes', 'stage_ratio'] as const;
@@ -51,10 +55,25 @@ export function ranchStageLengthMs(animal: any, goalStage: number): number {
     return nominal > 0 ? nominal * 1000 : 0;
 }
 
+/**
+ * 目标阶段本体的「实际全长」（毫秒）：stage_after 的窗口从进入该阶段开始算。
+ * 优先用协议下发的绝对时间戳差（含加速后的真实时长），算不出时退回配置表的名义时长。
+ */
+export function ranchStageSpanMs(animal: any, stage: number): number {
+    const start = ranchStageEnterAtMs(animal, stage);
+    const end = ranchStageEnterAtMs(animal, stage + 1);
+    if (end > 0 && start > 0 && end > start) return end - start;
+    const config = animalMap.get(Number(animal.animal_id));
+    const nominal = config ? ranchFeedDurations(config)[stage] : 0;
+    return nominal > 0 ? nominal * 1000 : 0;
+}
+
 /** 解析某只动物实际生效的窗口毫秒数（占比模式下按该动物阶段全长折算）。 */
 export function ranchFeedWindowMs(animal: any, rule: RanchFeedRule): number {
-    if (rule.stage !== 'stage_within' || rule.windowMode !== 'stage_ratio' || rule.windowRatio <= 0) return rule.windowMs;
-    const total = ranchStageLengthMs(animal, rule.goalStage);
+    if (rule.windowMode !== 'stage_ratio' || rule.windowRatio <= 0) return rule.windowMs;
+    // stage_within 的窗口落在目标阶段之前，取前一阶段全长；stage_after 落在目标阶段本体上。
+    const total = rule.stage === 'stage_after' ? ranchStageSpanMs(animal, rule.goalStage)
+        : rule.stage === 'stage_within' ? ranchStageLengthMs(animal, rule.goalStage) : 0;
     return total > 0 ? Math.round(total * rule.windowRatio) : rule.windowMs;
 }
 
@@ -80,6 +99,12 @@ export function ranchFeedRuleKey(rule: RanchFeedRule): string {
     return `${rule.stage}:${rule.goalStage}:${rule.windowMs}:${rule.windowMode}:${rule.windowRatio}`;
 }
 
+/** 占比转成文案用的百分比：最多保留两位小数，去掉无意义的 0。 */
+function ranchRatioText(ratio: number): string {
+    const percent = Math.round(ratio * 10000) / 100;
+    return String(percent);
+}
+
 /** 规则的中文说明，日志与前端提示共用一套口径。 */
 export function ranchFeedRuleText(rule: RanchFeedRule): string {
     if (rule.stage === 'longest') return '仅最长阶段';
@@ -88,13 +113,23 @@ export function ranchFeedRuleText(rule: RanchFeedRule): string {
     if (rule.stage === 'stage_within') {
         const goal = RANCH_FEED_GOAL_LABELS[rule.goalStage] || '目标阶段';
         if (rule.windowMode === 'stage_ratio') {
-            const percent = Math.round(rule.windowRatio * 100);
-            if (percent >= 100) return `${goal}前整个阶段`;
-            return `${goal}前 ${percent}% 阶段内`;
+            if (rule.windowRatio >= 1) return `${goal}前整个阶段`;
+            return `${goal}前 ${ranchRatioText(rule.windowRatio)}% 阶段内`;
         }
         const minutes = Math.max(1, Math.round(rule.windowMs / 60_000));
-        if (minutes >= 60 && minutes % 60 === 0) return `距${goal} ${minutes / 60} 小时内`;
-        return `距${goal} ${minutes} 分钟内`;
+        if (minutes >= 60 && minutes % 60 === 0) return `距${goal}前 ${minutes / 60} 小时内`;
+        return `距${goal}前 ${minutes} 分钟内`;
+    }
+    // 已进入目标阶段后的一段窗口内喂，直到能生产 / 能收获为止。
+    if (rule.stage === 'stage_after') {
+        const name = RANCH_FEED_STAGE_NAMES[rule.goalStage] || '目标阶段';
+        if (rule.windowMode === 'stage_ratio') {
+            if (rule.windowRatio >= 1) return `${name}整段加速`;
+            return `进入${name}后前 ${ranchRatioText(rule.windowRatio)}% 阶段内`;
+        }
+        const minutes = Math.max(1, Math.round(rule.windowMs / 60_000));
+        if (minutes >= 60 && minutes % 60 === 0) return `进入${name}后 ${minutes / 60} 小时内`;
+        return `进入${name}后 ${minutes} 分钟内`;
     }
     return '任意阶段';
 }
@@ -117,6 +152,16 @@ export function ranchMatchesFeedStage(animal: any, rule: RanchFeedRule, nowMs: n
         if (animal.stage !== rule.goalStage - 1) return false;
         const remaining = ranchStageEnterAtMs(animal, rule.goalStage) - nowMs;
         return remaining > 0 && remaining <= ranchFeedWindowMs(animal, rule);
+    }
+    // 已进入目标阶段：窗口从「进入目标阶段的时刻」往后再算 N（支持固定分钟或阶段占比）。
+    // 窗口内只喂还在等产出的个体；可生产 / 可收获的不喂，避免白烧时长。
+    if (stage === 'stage_after') {
+        if (animal.stage !== rule.goalStage) return false;
+        if (animal.can_deliver || animal.can_harvest) return false;
+        const windowMs = ranchFeedWindowMs(animal, rule);
+        if (windowMs <= 0) return true;
+        const sinceEnter = nowMs - ranchStageEnterAtMs(animal, rule.goalStage);
+        return sinceEnter >= 0 && sinceEnter < windowMs;
     }
     if (stage === 'longest') {
         const config = animalMap.get(Number(animal.animal_id));
@@ -144,17 +189,17 @@ export const RANCH_AUTOMATION_DEFAULTS = {
     ranch_grass_threshold_percent: 20,
     ranch_fill_cans: true,
     ranch_feed_normal: true,
-    ranch_feed_normal_stage: 'stage_within' as RanchFeedStage,
+    ranch_feed_normal_stage: 'stage_after' as RanchFeedStage,
     ranch_feed_normal_goal_stage: 4,
-    ranch_feed_normal_window_mode: 'minutes' as RanchFeedWindowMode,
+    ranch_feed_normal_window_mode: 'stage_ratio' as RanchFeedWindowMode,
     ranch_feed_normal_window_minutes: 10,
-    ranch_feed_normal_window_percent: 50,
+    ranch_feed_normal_window_percent: 100,
     ranch_feed_organic: true,
-    ranch_feed_organic_stage: 'stage_within' as RanchFeedStage,
+    ranch_feed_organic_stage: 'stage_after' as RanchFeedStage,
     ranch_feed_organic_goal_stage: 3,
-    ranch_feed_organic_window_mode: 'minutes' as RanchFeedWindowMode,
+    ranch_feed_organic_window_mode: 'stage_ratio' as RanchFeedWindowMode,
     ranch_feed_organic_window_minutes: 30,
-    ranch_feed_organic_window_percent: 50,
+    ranch_feed_organic_window_percent: 100,
     ranch_clean: true,
     ranch_stroke: true,
     ranch_friend_steal: true,
@@ -207,10 +252,10 @@ export function normalizeRanchSetting(key: string, value: unknown): boolean | nu
     }
     if (key === 'ranch_feed_normal_window_percent' || key === 'ranch_feed_organic_window_percent') {
         const percent = Number(value);
-        if (!Number.isInteger(percent) || percent < 1 || percent > 100) {
-            throw Object.assign(new Error('罐头阶段占比必须是 1–100 的整数百分比'), { code: 'INVALID_CONFIG' });
+        if (!Number.isFinite(percent) || percent <= 0 || percent > 100) {
+            throw Object.assign(new Error('罐头阶段占比必须大于 0 且不超过 100，可带两位小数（如 37.5）'), { code: 'INVALID_CONFIG' });
         }
-        return percent;
+        return Math.round(percent * 100) / 100;
     }
     if (key === 'ranch_strategy' || key === 'ranch_bag_fallback') {
         const allowed = key === 'ranch_strategy' ? ['level', 'preferred', 'bag_priority'] : ['level', 'preferred'];

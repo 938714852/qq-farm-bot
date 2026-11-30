@@ -84,16 +84,42 @@ function ensureAccountConfig(accountId: unknown, options: { persist?: boolean } 
     return cloneAccountConfig(globalConfig.accountConfigs[id]);
 }
 
+/**
+ * 罐头时机升级：不再提供「进入目标阶段前」的时间窗口（stage_within），
+ * 统一改成「进入目标阶段后」的整段窗口（stage_after + 阶段占比 100%）。
+ * 生产期有多轮时会覆盖每一轮，避免旧口径把「已经进入阶段」的动物漏掉。
+ */
+function upgradeFeedStage(automation: Record<string, any>, accountId?: unknown): void {
+    const patch: Record<string, any> = {};
+    for (const kind of ['normal', 'organic']) {
+        const prefix = `ranch_feed_${kind}`;
+        if (automation[`${prefix}_stage`] !== 'stage_within') continue;
+        patch[`${prefix}_stage`] = 'stage_after';
+        patch[`${prefix}_window_mode`] = 'stage_ratio';
+        patch[`${prefix}_window_percent`] = 100;
+    }
+    if (!Object.keys(patch).length) return;
+    Object.assign(automation, patch);
+    try {
+        applyConfigSnapshot({ automation: patch }, { accountId });
+    } catch {
+        // 落盘失败不影响本次读取到的规则，下次读取会再试。
+    }
+}
+
 function getAutomation(accountId?: unknown): AutomationConfig {
-    const automation = { ...getAccountConfigSnapshot(accountId).automation };
+    const automation: any = { ...getAccountConfigSnapshot(accountId).automation };
     automation.fertilizer_land_types = normalizeFertilizerLandTypes(automation.fertilizer_land_types);
+    upgradeFeedStage(automation, accountId);
     return automation;
 }
 
 function getConfigSnapshot(accountId?: unknown): AccountConfig & { ui: typeof globalConfig.ui } {
     const cfg = getAccountConfigSnapshot(accountId);
+    const automation: any = { ...cfg.automation };
+    upgradeFeedStage(automation, accountId);
     return {
-        automation: { ...cfg.automation },
+        automation,
         plantingStrategy: cfg.plantingStrategy,
         preferredSeedId: cfg.preferredSeedId,
         intervals: { ...cfg.intervals },

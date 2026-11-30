@@ -217,11 +217,19 @@ async function run(options: { farmDeadline?: () => number; canContinue?: () => b
                     auto.ranch_upgrade && f.upgradeState ? (f.upgradeEndTime < 100_000_000_000 ? f.upgradeEndTime * 1000 : f.upgradeEndTime) : 0,
                 ]);
                 // 带时间窗的时机（距收获 / 距目标阶段）需要按「进入窗口的时刻」精确唤醒，否则窗口比巡查间隔短时会整段错过。
+                // stage_after 只需在「跨入目标阶段」那一刻唤醒一次，之后的等待交给常规巡查节奏，避免持续刷卡。
                 for (const [rule, kind] of [[normalRule, 'normal'], [organicRule, 'organic']] as const) {
-                    if (!rule || rule.stage !== 'near_harvest' && rule.stage !== 'stage_within') continue;
+                    if (!rule || !['near_harvest', 'stage_within', 'stage_after'].includes(rule.stage)) continue;
                     for (const facility of raw.cells.facilities) {
                         for (const animal of facility.ranch?.animals || []) {
                             if (!animal.can_feed || kind === 'normal' && animal.limited_can_used) continue;
+                            if (rule.stage === 'stage_after') {
+                                if (animal.stage === rule.goalStage - 1) {
+                                    const enterAt = ranchStageEnterAtMs(animal, rule.goalStage);
+                                    if (enterAt > state.serverTime) upcoming.push(enterAt);
+                                }
+                                continue;
+                            }
                             const enterAt = rule.stage === 'near_harvest'
                                 ? animal.stage === 4 ? Number(animal.mature_ready_at_ms) : 0
                                 : animal.stage === rule.goalStage - 1 ? ranchStageEnterAtMs(animal, rule.goalStage) : 0;

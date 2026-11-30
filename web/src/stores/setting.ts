@@ -2,7 +2,7 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import api, { getApiErrorMessage } from '@/api'
 
-type RanchFeedStage = 'any' | 'longest' | 'to_production' | 'near_harvest' | 'stage_within'
+type RanchFeedStage = 'any' | 'longest' | 'to_production' | 'near_harvest' | 'stage_within' | 'stage_after'
 type RanchFeedWindowMode = 'minutes' | 'stage_ratio'
 
 export interface AutomationConfig {

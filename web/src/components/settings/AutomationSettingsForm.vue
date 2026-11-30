@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { SettingsState } from '@/stores/setting'
 import { NCheckbox, NCheckboxGroup } from 'naive-ui/es/checkbox'
-import { computed } from 'vue'
+import { computed, reactive, watch } from 'vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import BaseSelect from '@/components/ui/BaseSelect.vue'
@@ -24,7 +24,7 @@ export type AutomationSettingsFormModel = Pick<
   | 'autoAcceptHarvestStealSteal'
 > & { emailClaimHour: number | string }
 
-withDefaults(defineProps<{
+const props = withDefaults(defineProps<{
   inRanch?: boolean
   panel?: 'automation' | 'strategy'
   /** 页面级统一保存时隐藏表单自带的底部按钮。 */
@@ -94,7 +94,7 @@ const ranchFeedStages = [
   { label: '仅最长阶段', value: 'longest' },
   { label: '成长期 · 加速到生产期', value: 'to_production' },
   { label: '成熟期 · 距收获 10 分钟内', value: 'near_harvest' },
-  { label: '距指定阶段一定窗口内', value: 'stage_within' },
+  { label: '进入指定阶段后的一定窗口内', value: 'stage_after' },
 ]
 // 窗口口径：固定分钟，或按该动物当前阶段实际时长占比（100% = 整个阶段）。
 const ranchFeedWindowModes = [
@@ -112,6 +112,46 @@ const ranchFeedGoalStages = [
   { label: '进入成熟期', value: 4 },
   { label: '成熟期结束（可收获）', value: 5 },
 ]
+
+// 阶段占比允许自由填写：可以直接写百分比（37.5），也可以写分数（3/8），内部统一存成 0–100 的数值。
+const ranchFeedPercentDraft = reactive<Record<string, string>>({})
+
+// 切换账号时清掉输入草稿，避免上一份配置里的分数文本串到新账号。
+watch(() => props.accountId, () => {
+  for (const key of Object.keys(ranchFeedPercentDraft)) delete ranchFeedPercentDraft[key]
+})
+
+function ranchFeedPercentValue(key: string): string {
+  const draft = ranchFeedPercentDraft[key]
+  if (draft !== undefined) return draft
+  const value = (settings.value.automation as Record<string, any>)[key]
+  return value === undefined || value === null || value === '' ? '' : String(value)
+}
+
+/** 解析占比输入：支持 37.5 / 37.5% / 3/8 / 3／8，非法返回 null。 */
+function parseRanchFeedPercent(text: string): number | null {
+  const raw = String(text ?? '').trim().replace(/[％%]$/, '')
+  if (!raw) return null
+  const fraction = raw.match(/^(\d+(?:\.\d+)?)\s*[/／]\s*(\d+(?:\.\d+)?)$/)
+  const percent = fraction ? (Number(fraction[1]) / Number(fraction[2])) * 100 : Number(raw)
+  if (!Number.isFinite(percent) || percent <= 0 || percent > 100) return null
+  return Math.round(percent * 100) / 100
+}
+
+function updateRanchFeedPercent(key: string, value?: string | number | null) {
+  const text = String(value ?? '')
+  const percent = parseRanchFeedPercent(text)
+  const target = settings.value.automation as Record<string, any>
+  if (percent === null) {
+    // 非法输入先保留原文，不覆盖已保存的合法值。
+    ranchFeedPercentDraft[key] = text
+    return
+  }
+  target[key] = percent
+  // 分数等需要保留原样的输入用草稿显示；纯数字则回到受控状态，方便配置重载后同步。
+  if (String(percent) === text) delete ranchFeedPercentDraft[key]
+  else ranchFeedPercentDraft[key] = text
+}
 </script>
 
 <template>
@@ -151,14 +191,14 @@ const ranchFeedGoalStages = [
               />
             </div>
             <template v-for="feed in ranchFeedWindows" :key="`${feed.key}-window`">
-              <div v-if="settings.automation[feed.stageKey] === 'stage_within'" class="automation-setting-item col-span-full">
+              <div v-if="settings.automation[feed.stageKey] === 'stage_after'" class="automation-setting-item col-span-full">
                 <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
                   <BaseSelect
                     v-model="settings.automation[feed.goalKey]"
-                    :label="`${feed.label}：距离哪个阶段`"
-                    :aria-label="`${feed.label}：距离哪个阶段`"
+                    :label="`${feed.label}：从哪个阶段开始`"
+                    :aria-label="`${feed.label}：从哪个阶段开始`"
                     size="small"
-                    :options="ranchFeedGoalStages"
+                    :options="ranchFeedGoalStages.filter(stage => stage.value >= 2)"
                     :disabled="!settings.automation[feed.key]"
                   />
                   <BaseSelect
@@ -177,25 +217,23 @@ const ranchFeedGoalStages = [
                     min="1"
                     max="1440"
                     step="1"
-                    :label="`${feed.label}：进入该阶段前多少分钟内喂养`"
+                    :label="`${feed.label}：进入该阶段后多少分钟内喂养`"
                     :placeholder="feed.key === 'ranch_feed_normal' ? '10' : '30'"
                     :disabled="!settings.automation[feed.key]"
                   />
                   <BaseInput
                     v-else
-                    v-model.number="settings.automation[feed.percentKey]"
+                    :model-value="ranchFeedPercentValue(feed.percentKey)"
                     class="w-full"
-                    type="number"
-                    min="1"
-                    max="100"
-                    step="1"
-                    :label="`${feed.label}：阶段进度达到多少（%）后喂养`"
-                    placeholder="50"
+                    type="text"
+                    :label="`${feed.label}：进入该阶段后多少比例内喂养（%）`"
+                    placeholder="100 或 37.5 或 3/8"
                     :disabled="!settings.automation[feed.key]"
+                    @update:model-value="value => updateRanchFeedPercent(feed.percentKey, value)"
                   />
                 </div>
                 <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                  占比按该动物当前阶段的实际时长计算：100% = 整个阶段一进入就喂，50% = 阶段过半后开始喂。固定分钟数最多 1440 分钟。
+                  窗口从「进入目标阶段」那一刻往后算：固定分钟最多 1440；占比可自由填写，支持小数（37.5）和分数（3/8），100% = 整个阶段都喂，生产期有多轮时每一轮都会覆盖。可生产 / 可收获的个体自动跳过。
                 </p>
               </div>
             </template>
