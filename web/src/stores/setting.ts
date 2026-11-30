@@ -2,7 +2,8 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import api, { getApiErrorMessage } from '@/api'
 
-type RanchFeedStage = 'any' | 'longest' | 'to_production' | 'near_harvest'
+type RanchFeedStage = 'any' | 'longest' | 'to_production' | 'near_harvest' | 'stage_within'
+type RanchFeedWindowMode = 'minutes' | 'stage_ratio'
 
 export interface AutomationConfig {
   ranch_harvest?: boolean
@@ -20,8 +21,19 @@ export interface AutomationConfig {
   ranch_fill_cans?: boolean
   ranch_feed_normal?: boolean
   ranch_feed_normal_stage?: RanchFeedStage
+  /** 普通罐头「距目标阶段 N 分钟内」的目标阶段：2 成长期 / 3 生产期 / 4 成熟期 / 5 可收获。 */
+  ranch_feed_normal_goal_stage?: number
+  /** 窗口口径：minutes 固定分钟 / stage_ratio 按当前阶段时长占比。 */
+  ranch_feed_normal_window_mode?: RanchFeedWindowMode
+  ranch_feed_normal_window_minutes?: number
+  /** 占比模式下生效：100 = 整个阶段，50 = 阶段一半。 */
+  ranch_feed_normal_window_percent?: number
   ranch_feed_organic?: boolean
   ranch_feed_organic_stage?: RanchFeedStage
+  ranch_feed_organic_goal_stage?: number
+  ranch_feed_organic_window_mode?: RanchFeedWindowMode
+  ranch_feed_organic_window_minutes?: number
+  ranch_feed_organic_window_percent?: number
   ranch_clean?: boolean
   ranch_stroke?: boolean
   ranch_friend_steal?: boolean

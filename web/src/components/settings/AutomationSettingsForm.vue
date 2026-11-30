@@ -94,6 +94,23 @@ const ranchFeedStages = [
   { label: '仅最长阶段', value: 'longest' },
   { label: '成长期 · 加速到生产期', value: 'to_production' },
   { label: '成熟期 · 距收获 10 分钟内', value: 'near_harvest' },
+  { label: '距指定阶段一定窗口内', value: 'stage_within' },
+]
+// 窗口口径：固定分钟，或按该动物当前阶段实际时长占比（100% = 整个阶段）。
+const ranchFeedWindowModes = [
+  { label: '固定分钟数', value: 'minutes' },
+  { label: '按阶段时长占比', value: 'stage_ratio' },
+]
+// 只有「距指定阶段」需要再选目标阶段和窗口。
+const ranchFeedWindows = [
+  { key: 'ranch_feed_normal', label: '普通罐头', stageKey: 'ranch_feed_normal_stage', goalKey: 'ranch_feed_normal_goal_stage', modeKey: 'ranch_feed_normal_window_mode', windowKey: 'ranch_feed_normal_window_minutes', percentKey: 'ranch_feed_normal_window_percent' },
+  { key: 'ranch_feed_organic', label: '有机罐头', stageKey: 'ranch_feed_organic_stage', goalKey: 'ranch_feed_organic_goal_stage', modeKey: 'ranch_feed_organic_window_mode', windowKey: 'ranch_feed_organic_window_minutes', percentKey: 'ranch_feed_organic_window_percent' },
+] as const
+const ranchFeedGoalStages = [
+  { label: '进入成长期', value: 2 },
+  { label: '进入生产期', value: 3 },
+  { label: '进入成熟期', value: 4 },
+  { label: '成熟期结束（可收获）', value: 5 },
 ]
 </script>
 
@@ -133,6 +150,55 @@ const ranchFeedStages = [
                 :disabled="!settings.automation[key]"
               />
             </div>
+            <template v-for="feed in ranchFeedWindows" :key="`${feed.key}-window`">
+              <div v-if="settings.automation[feed.stageKey] === 'stage_within'" class="automation-setting-item col-span-full">
+                <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <BaseSelect
+                    v-model="settings.automation[feed.goalKey]"
+                    :label="`${feed.label}：距离哪个阶段`"
+                    :aria-label="`${feed.label}：距离哪个阶段`"
+                    size="small"
+                    :options="ranchFeedGoalStages"
+                    :disabled="!settings.automation[feed.key]"
+                  />
+                  <BaseSelect
+                    v-model="settings.automation[feed.modeKey]"
+                    :label="`${feed.label}：窗口口径`"
+                    :aria-label="`${feed.label}：窗口口径`"
+                    size="small"
+                    :options="ranchFeedWindowModes"
+                    :disabled="!settings.automation[feed.key]"
+                  />
+                  <BaseInput
+                    v-if="settings.automation[feed.modeKey] !== 'stage_ratio'"
+                    v-model.number="settings.automation[feed.windowKey]"
+                    class="w-full"
+                    type="number"
+                    min="1"
+                    max="1440"
+                    step="1"
+                    :label="`${feed.label}：进入该阶段前多少分钟内喂养`"
+                    :placeholder="feed.key === 'ranch_feed_normal' ? '10' : '30'"
+                    :disabled="!settings.automation[feed.key]"
+                  />
+                  <BaseInput
+                    v-else
+                    v-model.number="settings.automation[feed.percentKey]"
+                    class="w-full"
+                    type="number"
+                    min="1"
+                    max="100"
+                    step="1"
+                    :label="`${feed.label}：阶段进度达到多少（%）后喂养`"
+                    placeholder="50"
+                    :disabled="!settings.automation[feed.key]"
+                  />
+                </div>
+                <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                  占比按该动物当前阶段的实际时长计算：100% = 整个阶段一进入就喂，50% = 阶段过半后开始喂。固定分钟数最多 1440 分钟。
+                </p>
+              </div>
+            </template>
             <div class="col-span-full text-xs text-gray-500 dark:text-gray-400">
               两种兑换可独立开启；松果按 8 小时、4 小时、1 小时兑换，粑粑按 4 小时、1 小时兑换。到访或货币到账后排队，登录、重连和日常巡查时核对集市状态。
             </div>

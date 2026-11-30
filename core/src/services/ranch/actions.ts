@@ -1,5 +1,5 @@
-import type { RanchFeedStage } from '../../config/ranch-automation';
-import { RANCH_NEAR_HARVEST_MS } from '../../config/ranch-automation';
+import type { RanchFeedRule } from '../../config/ranch-automation';
+import { ranchFeedRuleText, ranchMatchesFeedStage } from '../../config/ranch-automation';
 export {};
 
 const { rpc, inScene } = require('./transport');
@@ -55,22 +55,6 @@ function feedDurations(config: any): number[] {
     return [0, config.infant_sec, config.grow_sec, config.product_round_sec, config.mature_sec];
 }
 
-function matchesFeedStage(animal: any, stage: RanchFeedStage, nowMs: number): boolean {
-    if (stage === 'to_production') return animal.stage === 2;
-    if (stage === 'near_harvest') {
-        const remaining = Number(animal.mature_ready_at_ms) - nowMs;
-        return animal.stage === 4 && remaining > 0 && remaining <= RANCH_NEAR_HARVEST_MS;
-    }
-    if (stage === 'longest') {
-        const config = animalMap.get(Number(animal.animal_id));
-        if (!config) return false;
-        const durations = feedDurations(config);
-        const current = durations[animal.stage];
-        return current > 0 && current === Math.max(...durations);
-    }
-    return true;
-}
-
 function isClientReportedTask(task: any): boolean {
     if (!task?.unlocked || task.claimed) return false;
     if (BigInt(task.total) <= 0n || BigInt(task.progress) >= BigInt(task.total)) return false;
@@ -86,7 +70,7 @@ function remainingUpgradeSeconds(endMs: number): number {
     return Math.max(0, Math.ceil(endMs / 1000) - getServerTimeSec());
 }
 
-async function planAction(action: string, input: any, raw: any, produceTargets?: any[], feedStage?: RanchFeedStage): Promise<any> {
+async function planAction(action: string, input: any, raw: any, produceTargets?: any[], feedRule?: RanchFeedRule): Promise<any> {
     if (!ACTIONS.includes(action)) throw error('INVALID_ARGUMENT', '不支持的牧场操作');
     const plan: any = { action, label: LABELS[action], route: action, payload: {}, costItems: [], marker: null, expectedRewards: [], count: 1 };
     if (action === 'buy') {
@@ -185,12 +169,17 @@ async function planAction(action: string, input: any, raw: any, produceTargets?:
         const scope = PEN_MODULE_TYPES[resolvePenType(input)] || '';
         const feedable = selectedAnimals(raw, input, () => true).filter(animal => animal.can_feed);
         const unused = feedable.filter(animal => bucketType === 1 || !animal.limited_can_used);
-        const strategy = feedStage ?? (bucketType === 2 && input.normalStage === 'longest' ? 'longest' : 'any');
+        const canName = bucketType === 1 ? '有机罐头' : '普通罐头';
+        // 未传规则时（面板直接操作）退回旧行为：普通罐头可指定仅最长阶段，其余按任意阶段处理。
+        const strategy: RanchFeedRule = feedRule
+            ?? { stage: bucketType === 2 && input.normalStage === 'longest' ? 'longest' : 'any', goalStage: 0, windowMs: 0, windowMode: 'minutes', windowRatio: 0 };
         const nowSeconds = getServerTimeSec();
-        const animals = unused.filter(animal => matchesFeedStage(animal, strategy, nowSeconds * 1000));
-        if (!animals.length) plan.message = feedable.length ? `${scope ? `${scope}里` : ''}普通罐头本轮已使用` : `${scope ? `${scope}里` : '当前'}没有可喂养的动物`;
+        const animals = unused.filter(animal => ranchMatchesFeedStage(animal, strategy, nowSeconds * 1000));
+        if (!animals.length) plan.message = feedable.length ? `${scope ? `${scope}里` : ''}${canName}本轮已使用` : `${scope ? `${scope}里` : '当前'}没有可喂养的动物`;
         if (unused.length && !animals.length) {
-            plan.message = strategy === 'longest' ? `${scope ? `${scope}里` : '当前'}没有处于最长生长阶段的可喂养动物` : `${scope ? `${scope}里` : '当前'}没有符合罐头使用时机的动物`;
+            plan.message = strategy.stage === 'longest'
+                ? `${scope ? `${scope}里` : '当前'}没有处于最长生长阶段的可喂养动物`
+                : `${scope ? `${scope}里` : '当前'}没有符合「${ranchFeedRuleText(strategy)}」的可喂养动物`;
         }
         plan.payload = { targets: animalRefs(animals), bucket_type: bucketType };
         const maxSeconds = animals.reduce((sum, animal) => {
@@ -367,12 +356,12 @@ function inActionScene(action: string, input: any, run: (cells: any, recipient?:
     return inScene(run);
 }
 
-async function prepareAction(action: string, input: any = {}, feedStage?: RanchFeedStage): Promise<any> {
+async function prepareAction(action: string, input: any = {}, feedRule?: RanchFeedRule): Promise<any> {
     if (action === 'steal') return require('./friends').prepareSteal(input);
     if (FRIEND_INTERACTIONS.has(action)) return require('./friends').prepareInteraction(action, input);
     return inActionScene(action, input, async (cells, recipient) => {
         const raw = action === 'claimIllustrated' ? null : { ...await loadRaw(cells), recipient };
-        const plan = await planAction(action, input, raw, undefined, feedStage);
+        const plan = await planAction(action, input, raw, undefined, feedRule);
         return { action, label: plan.label, costs: plan.costs, costItems: plan.costItems, rewards: plan.expectedRewards, count: plan.count,
             expected: { signature: plan.signature }, skipped: plan.count === 0, message: plan.message };
     });
@@ -400,7 +389,7 @@ function animalsInResults(ranches: any[], rows: any[]): any[] {
     return ranches.flatMap(ranch => ranch.animals.filter((animal: any) => ids.has(`${quantity(ranch.ranch_inst_id)}:${animal.animal_inst_id}`)));
 }
 
-async function operate(action: string, input: any = {}, feedStage?: RanchFeedStage): Promise<any> {
+async function operate(action: string, input: any = {}, feedRule?: RanchFeedRule): Promise<any> {
     if (FRIEND_INTERACTIONS.has(action)) return require('./friends').interact(action, input);
     if (action === 'acknowledge') return inScene(async () => {
         reservations.forCurrentAccount().acknowledge(String(input.id));
@@ -411,7 +400,7 @@ async function operate(action: string, input: any = {}, feedStage?: RanchFeedSta
 
     async function run(action: string, input: any, before: any, produceTargets?: any[]): Promise<any> {
         const direct = input.direct === true && input.expected === undefined && DIRECT_ACTIONS.has(action);
-        const plan = await planAction(action, input, before, produceTargets, feedStage);
+        const plan = await planAction(action, input, before, produceTargets, feedRule);
         if (plan.count === 0) return { status: 'skipped', snapshot: snapshot(before), costs: [], rewards: [], notice: plan.message };
         if (!direct && input.expected?.signature !== plan.signature) throw error('RANCH_OFFER_CHANGED', '牧场状态、商品或费用已变化，请重新确认');
         let after: any = null;

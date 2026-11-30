@@ -1,11 +1,12 @@
-import type { RanchAutomationConfig, RanchFeedStage } from '../../config/ranch-automation';
+import type { RanchAutomationConfig, RanchFeedRule } from '../../config/ranch-automation';
 import type { RanchFriend } from './friend-roster';
 import type { FriendPatrolProgress } from './friends';
 import { getRanchFriendList, refreshRanchFriendStatus } from './friend-roster';
 import { postToMaster } from '../friend/gid-manager';
 export {};
 
-const { RANCH_SWITCH_KEYS, RANCH_MARKET_SWITCH_KEYS, RANCH_MARKET_SWITCH_BY_CURRENCY, RANCH_NEAR_HARVEST_MS, isRanchMarketEnabled } = require('../../config/ranch-automation');
+const { RANCH_SWITCH_KEYS, RANCH_MARKET_SWITCH_KEYS, RANCH_MARKET_SWITCH_BY_CURRENCY, isRanchMarketEnabled,
+    ranchFeedRule, ranchFeedRuleKey, ranchFeedRuleText, ranchStageEnterAtMs, ranchFeedWindowMs } = require('../../config/ranch-automation');
 const { getAutomation, getRanchFriendBlacklist } = require('../../models/store');
 const { inScene, isUnlocked } = require('./transport');
 const { loadRaw, isPendingShed, shedAwaitingActivation, snapshot, inventory, catalog, market, readMarketRotation, balance } = require('./state');
@@ -67,6 +68,10 @@ const FRIEND_CONTROLS: Record<string, string> = {
     stroke: 'ranch_stroke', putMosquito: 'ranch_friend_mosquito',
 };
 const enabled = (key: string) => getAutomation()[key] === true;
+/** 日志里的罐头标签：带上当前时机，便于核对「为什么这轮没喂」。 */
+function feedLabel(canName: string, rule?: RanchFeedRule): string {
+    return rule && rule.stage !== 'any' ? `${canName}（${ranchFeedRuleText(rule)}）` : canName;
+}
 function logCanFeed(canLabel: string, message: string, result: 'skipped' | 'ok'): void {
     log('牧场', `${canLabel}：${message}`, {
         module: 'ranch', event: 'ranch_feed', result, accountId: process.env.FARM_ACCOUNT_ID,
@@ -203,20 +208,24 @@ async function run(options: { farmDeadline?: () => number; canContinue?: () => b
             let nextActionAt = Infinity;
             const updateDeadline = (reopenOwn = false) => {
                 const state = snapshot(raw);
-                const normalStage = auto.ranch_feed_normal && available(7003) > 0n && auto.ranch_feed_normal_stage;
-                const organicStage = auto.ranch_feed_organic && available(7004) > 0n && auto.ranch_feed_organic_stage;
-                const timedFeed = normalStage && normalStage !== 'any' || organicStage && organicStage !== 'any';
+                const normalRule: RanchFeedRule | null = auto.ranch_feed_normal && available(7003) > 0n ? ranchFeedRule(auto, 'normal') : null;
+                const organicRule: RanchFeedRule | null = auto.ranch_feed_organic && available(7004) > 0n ? ranchFeedRule(auto, 'organic') : null;
+                const timedFeed = [normalRule, organicRule].some(rule => rule && rule.stage !== 'any');
                 const upcoming = state.facilities.flatMap((f: any) => [
                     ...(auto.ranch_harvest || auto.ranch_produce || timedFeed ? (f.ranch?.animals || []).flatMap((a: any) =>
                         [a.nextAtMs, auto.ranch_harvest ? a.deliveringUntilMs : 0]) : []),
                     auto.ranch_upgrade && f.upgradeState ? (f.upgradeEndTime < 100_000_000_000 ? f.upgradeEndTime * 1000 : f.upgradeEndTime) : 0,
                 ]);
-                if (normalStage === 'near_harvest' || organicStage === 'near_harvest') {
+                // 带时间窗的时机（距收获 / 距目标阶段）需要按「进入窗口的时刻」精确唤醒，否则窗口比巡查间隔短时会整段错过。
+                for (const [rule, kind] of [[normalRule, 'normal'], [organicRule, 'organic']] as const) {
+                    if (!rule || rule.stage !== 'near_harvest' && rule.stage !== 'stage_within') continue;
                     for (const facility of raw.cells.facilities) {
                         for (const animal of facility.ranch?.animals || []) {
-                            if (animal.stage !== 4 || !animal.can_feed || (organicStage !== 'near_harvest' && animal.limited_can_used)) continue;
-                            const harvestAt = Number(animal.mature_ready_at_ms);
-                            if (harvestAt > state.serverTime) upcoming.push(Math.max(state.serverTime + 1000, harvestAt - RANCH_NEAR_HARVEST_MS));
+                            if (!animal.can_feed || kind === 'normal' && animal.limited_can_used) continue;
+                            const enterAt = rule.stage === 'near_harvest'
+                                ? animal.stage === 4 ? Number(animal.mature_ready_at_ms) : 0
+                                : animal.stage === rule.goalStage - 1 ? ranchStageEnterAtMs(animal, rule.goalStage) : 0;
+                            if (enterAt > state.serverTime) upcoming.push(Math.max(state.serverTime + 1000, enterAt - ranchFeedWindowMs(animal, rule)));
                         }
                     }
                 }
@@ -242,21 +251,22 @@ async function run(options: { farmDeadline?: () => number; canContinue?: () => b
                 return Number(count < BigInt(wanted) ? count : BigInt(wanted));
             };
             async function act(key: string, action: string, input: any = {}, currency?: number, progress?: string, expectedRewardId?: number): Promise<boolean> {
-                const feedStageKey = action === 'feed'
-                    ? input.bucketType === 2 ? 'ranch_feed_normal_stage' : 'ranch_feed_organic_stage'
+                const feedKind: 'normal' | 'organic' | undefined = action === 'feed'
+                    ? input.bucketType === 2 ? 'normal' : 'organic'
                     : undefined;
-                const feedStage: RanchFeedStage | undefined = feedStageKey ? getAutomation()[feedStageKey] : undefined;
-                const canLabel = key === 'ranch_feed_organic' ? '有机罐头'
-                    : key === 'ranch_feed_normal' ? (feedStage === 'longest' ? '普通罐头（仅最长阶段）' : '普通罐头') : '';
+                const feedRule: RanchFeedRule | undefined = feedKind ? ranchFeedRule(getAutomation(), feedKind) : undefined;
+                const canLabel = key === 'ranch_feed_organic' ? feedLabel('有机罐头', feedRule)
+                    : key === 'ranch_feed_normal' ? feedLabel('普通罐头', feedRule) : '';
+                // 喂养时机被改动时中止本次，避免按旧规则喂完一批。
                 const isEnabled = () => enabled(key) && (key !== 'ranch_grass_buy' || enabled('ranch_grass'))
-                    && (!feedStageKey || getAutomation()[feedStageKey] === feedStage);
+                    && (!feedKind || ranchFeedRuleKey(ranchFeedRule(getAutomation(), feedKind)) === ranchFeedRuleKey(feedRule!));
                 if (!isEnabled()) return false;
                 const step = `${action}:${JSON.stringify(input)}${progress === undefined ? '' : `:${progress}`}`;
                 if (completedSteps.has(step)) return false;
                 checkpoint(action === 'exchange');
                 let label = action;
                 try {
-                    const quote = await prepareAction(action, input, feedStage);
+                    const quote = await prepareAction(action, input, feedRule);
                     label = quote.label;
                     if (quote.skipped || currency && quote.costItems.some((cost: any) => cost.id !== currency)
                         || expectedRewardId !== undefined && (quote.rewards.length !== 1 || Number(quote.rewards[0].id) !== expectedRewardId)) {
@@ -272,7 +282,7 @@ async function run(options: { farmDeadline?: () => number; canContinue?: () => b
                         check: (service: string, method: string) => parent?.check(service, method) || (isEnabled() ? null
                             : Object.assign(new Error('牧场操作设置已变化'), { code: 'RANCH_AUTOMATION_DISABLED' })),
                         onSent: (service: string, method: string) => parent?.onSent(service, method),
-                    }, () => operate(action, { ...input, expected: quote.expected }, feedStage));
+                    }, () => operate(action, { ...input, expected: quote.expected }, feedRule));
                     completedSteps.add(step);
                     markStep(action);
                     if (result.status === 'skipped') {
@@ -473,9 +483,8 @@ async function run(options: { farmDeadline?: () => number; canContinue?: () => b
 
             await phase('feed-normal', async () => {
                 if (!enabled('ranch_feed_normal')) return;
-                const normalStage = getAutomation().ranch_feed_normal_stage;
                 if (available(7003) <= 0n) {
-                    logCanFeed(normalStage === 'longest' ? '普通罐头（仅最长阶段）' : '普通罐头', '罐头桶没有可用时长，本轮未喂养', 'skipped');
+                    logCanFeed(feedLabel('普通罐头', ranchFeedRule(getAutomation(), 'normal')), '罐头桶没有可用时长，本轮未喂养', 'skipped');
                     return;
                 }
                 await act('ranch_feed_normal', 'feed', { all: true, bucketType: 2 });
@@ -483,7 +492,7 @@ async function run(options: { farmDeadline?: () => number; canContinue?: () => b
             await phase('feed-organic', async () => {
                 if (!enabled('ranch_feed_organic')) return;
                 if (available(7004) <= 0n) {
-                    logCanFeed('有机罐头', '罐头桶没有可用时长，本轮未喂养', 'skipped');
+                    logCanFeed(feedLabel('有机罐头', ranchFeedRule(getAutomation(), 'organic')), '罐头桶没有可用时长，本轮未喂养', 'skipped');
                     return;
                 }
                 await act('ranch_feed_organic', 'feed', { all: true, bucketType: 1 });

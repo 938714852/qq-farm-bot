@@ -1,8 +1,132 @@
 import { animalMap, cubMap } from './ranch-animals';
 
-const RANCH_FEED_STAGES = ['any', 'longest', 'to_production', 'near_harvest'] as const;
+const RANCH_FEED_STAGES = ['any', 'longest', 'to_production', 'near_harvest', 'stage_within'] as const;
 export type RanchFeedStage = typeof RANCH_FEED_STAGES[number];
 export const RANCH_NEAR_HARVEST_MS = 10 * 60_000;
+
+/** 固定分钟窗口的上限。牧场单阶段最长 12 小时（生产期/成熟期），留一倍余量。 */
+export const RANCH_FEED_WINDOW_MAX_MINUTES = 1440;
+
+/** 罐头「距目标阶段 N 分钟内」模式可选的目标阶段；阶段编号与协议 stage 一致。 */
+export const RANCH_FEED_GOAL_STAGES = [
+    { value: 2, label: '进入成长期' },
+    { value: 3, label: '进入生产期' },
+    { value: 4, label: '进入成熟期' },
+    { value: 5, label: '成熟期结束（可收获）' },
+] as const;
+const RANCH_FEED_GOAL_LABELS: Record<number, string> = Object.fromEntries(RANCH_FEED_GOAL_STAGES.map(row => [row.value, row.label]));
+
+/** 窗口口径：固定分钟，或按「当前阶段实际时长」的百分比（100% = 整个阶段）。 */
+export const RANCH_FEED_WINDOW_MODES = ['minutes', 'stage_ratio'] as const;
+export type RanchFeedWindowMode = typeof RANCH_FEED_WINDOW_MODES[number];
+
+export interface RanchFeedRule {
+    stage: RanchFeedStage;
+    /** stage_within 模式下要跨入的目标阶段：2 成长期 / 3 生产期 / 4 成熟期 / 5 可收获。 */
+    goalStage: number;
+    /** stage_within 模式下的时间窗口（毫秒）：距目标阶段进入时点 ≤ 窗口才喂养。 */
+    windowMs: number;
+    /** stage_within 模式下的窗口口径；stage_ratio 时 windowMs 被忽略。 */
+    windowMode: RanchFeedWindowMode;
+    /** 阶段占比（0–1），1 = 整个阶段。仅 windowMode=stage_ratio 时生效。 */
+    windowRatio: number;
+}
+
+/** 动物进入目标阶段的时刻（毫秒）；与协议里 stage 的推进口径一致：第 n 阶段在 deadlines[n-1] 结束。 */
+export function ranchStageEnterAtMs(animal: any, goalStage: number): number {
+    const at = [0, animal.infant_ready_at_ms, animal.grow_ready_at_ms, animal.produce_ready_at_ms, animal.mature_ready_at_ms][goalStage - 1];
+    return Number(at) || 0;
+}
+
+/**
+ * 目标阶段前一个阶段的「实际全长」（毫秒），用于按占比算窗口。
+ * 优先用协议下发的绝对时间戳差（含加速后的真实时长），算不出时退回配置表的名义时长。
+ */
+export function ranchStageLengthMs(animal: any, goalStage: number): number {
+    const end = ranchStageEnterAtMs(animal, goalStage);
+    const prev = goalStage >= 3 ? ranchStageEnterAtMs(animal, goalStage - 1) : 0;
+    if (end > 0 && prev > 0 && end > prev) return end - prev;
+    const config = animalMap.get(Number(animal.animal_id));
+    const nominal = config ? ranchFeedDurations(config)[goalStage - 1] : 0;
+    return nominal > 0 ? nominal * 1000 : 0;
+}
+
+/** 解析某只动物实际生效的窗口毫秒数（占比模式下按该动物阶段全长折算）。 */
+export function ranchFeedWindowMs(animal: any, rule: RanchFeedRule): number {
+    if (rule.stage !== 'stage_within' || rule.windowMode !== 'stage_ratio' || rule.windowRatio <= 0) return rule.windowMs;
+    const total = ranchStageLengthMs(animal, rule.goalStage);
+    return total > 0 ? Math.round(total * rule.windowRatio) : rule.windowMs;
+}
+
+/** 按账号配置解析某一类罐头的喂养规则；旧值（any/longest/to_production/near_harvest）语义保持不变。 */
+export function ranchFeedRule(automation: Partial<Record<string, any>>, kind: 'normal' | 'organic'): RanchFeedRule {
+    const prefix = `ranch_feed_${kind}`;
+    const stage = (automation[`${prefix}_stage`] as RanchFeedStage) || 'any';
+    const goalStage = Number(automation[`${prefix}_goal_stage`]) || 0;
+    const windowMinutes = Number(automation[`${prefix}_window_minutes`]) || 0;
+    const windowMode = (automation[`${prefix}_window_mode`] as RanchFeedWindowMode) || 'minutes';
+    const windowPercent = Number(automation[`${prefix}_window_percent`]) || 0;
+    return {
+        stage,
+        goalStage,
+        windowMs: stage === 'near_harvest' ? RANCH_NEAR_HARVEST_MS : windowMinutes * 60_000,
+        windowMode,
+        windowRatio: windowMode === 'stage_ratio' ? Math.min(1, Math.max(0, windowPercent / 100)) : 0,
+    };
+}
+
+/** 规则指纹：用于判断运行中被改过设置，避免半途沿用旧规则。 */
+export function ranchFeedRuleKey(rule: RanchFeedRule): string {
+    return `${rule.stage}:${rule.goalStage}:${rule.windowMs}:${rule.windowMode}:${rule.windowRatio}`;
+}
+
+/** 规则的中文说明，日志与前端提示共用一套口径。 */
+export function ranchFeedRuleText(rule: RanchFeedRule): string {
+    if (rule.stage === 'longest') return '仅最长阶段';
+    if (rule.stage === 'to_production') return '成长期加速到生产期';
+    if (rule.stage === 'near_harvest') return '距收获 10 分钟内';
+    if (rule.stage === 'stage_within') {
+        const goal = RANCH_FEED_GOAL_LABELS[rule.goalStage] || '目标阶段';
+        if (rule.windowMode === 'stage_ratio') {
+            const percent = Math.round(rule.windowRatio * 100);
+            if (percent >= 100) return `${goal}前整个阶段`;
+            return `${goal}前 ${percent}% 阶段内`;
+        }
+        const minutes = Math.max(1, Math.round(rule.windowMs / 60_000));
+        if (minutes >= 60 && minutes % 60 === 0) return `距${goal} ${minutes / 60} 小时内`;
+        return `距${goal} ${minutes} 分钟内`;
+    }
+    return '任意阶段';
+}
+
+/** 四个成长阶段的时长（秒），下标与协议 stage 对齐。 */
+function ranchFeedDurations(config: any): number[] {
+    return [0, config.infant_sec, config.grow_sec, config.product_round_sec, config.mature_sec];
+}
+
+/** 判断一只动物在给定时刻是否命中罐头喂养规则。 */
+export function ranchMatchesFeedStage(animal: any, rule: RanchFeedRule, nowMs: number): boolean {
+    const stage = rule.stage;
+    if (stage === 'to_production') return animal.stage === 2;
+    if (stage === 'near_harvest') {
+        const remaining = Number(animal.mature_ready_at_ms) - nowMs;
+        return animal.stage === 4 && remaining > 0 && remaining <= RANCH_NEAR_HARVEST_MS;
+    }
+    // 距目标阶段 N 分钟内：只喂「当前阶段正好是目标阶段前一个」且距离进入目标阶段 ≤ 窗口的动物。
+    if (stage === 'stage_within') {
+        if (animal.stage !== rule.goalStage - 1) return false;
+        const remaining = ranchStageEnterAtMs(animal, rule.goalStage) - nowMs;
+        return remaining > 0 && remaining <= ranchFeedWindowMs(animal, rule);
+    }
+    if (stage === 'longest') {
+        const config = animalMap.get(Number(animal.animal_id));
+        if (!config) return false;
+        const durations = ranchFeedDurations(config);
+        const current = durations[animal.stage];
+        return current > 0 && current === Math.max(...durations);
+    }
+    return true;
+}
 
 export const RANCH_AUTOMATION_DEFAULTS = {
     ranch_harvest: true,
@@ -20,9 +144,17 @@ export const RANCH_AUTOMATION_DEFAULTS = {
     ranch_grass_threshold_percent: 20,
     ranch_fill_cans: true,
     ranch_feed_normal: true,
-    ranch_feed_normal_stage: 'longest' as RanchFeedStage,
+    ranch_feed_normal_stage: 'stage_within' as RanchFeedStage,
+    ranch_feed_normal_goal_stage: 4,
+    ranch_feed_normal_window_mode: 'minutes' as RanchFeedWindowMode,
+    ranch_feed_normal_window_minutes: 10,
+    ranch_feed_normal_window_percent: 50,
     ranch_feed_organic: true,
-    ranch_feed_organic_stage: 'near_harvest' as RanchFeedStage,
+    ranch_feed_organic_stage: 'stage_within' as RanchFeedStage,
+    ranch_feed_organic_goal_stage: 3,
+    ranch_feed_organic_window_mode: 'minutes' as RanchFeedWindowMode,
+    ranch_feed_organic_window_minutes: 30,
+    ranch_feed_organic_window_percent: 50,
     ranch_clean: true,
     ranch_stroke: true,
     ranch_friend_steal: true,
@@ -52,6 +184,33 @@ export function normalizeRanchSetting(key: string, value: unknown): boolean | nu
             throw Object.assign(new Error('请选择有效的罐头使用时机'), { code: 'INVALID_CONFIG' });
         }
         return value;
+    }
+    if (key === 'ranch_feed_normal_goal_stage' || key === 'ranch_feed_organic_goal_stage') {
+        const stage = Number(value);
+        if (!RANCH_FEED_GOAL_STAGES.some(row => row.value === stage)) {
+            throw Object.assign(new Error('请选择有效的罐头目标阶段'), { code: 'INVALID_CONFIG' });
+        }
+        return stage;
+    }
+    if (key === 'ranch_feed_normal_window_minutes' || key === 'ranch_feed_organic_window_minutes') {
+        const minutes = Number(value);
+        if (!Number.isInteger(minutes) || minutes < 1 || minutes > RANCH_FEED_WINDOW_MAX_MINUTES) {
+            throw Object.assign(new Error(`罐头距离窗口必须是 1–${RANCH_FEED_WINDOW_MAX_MINUTES} 的整数分钟`), { code: 'INVALID_CONFIG' });
+        }
+        return minutes;
+    }
+    if (key === 'ranch_feed_normal_window_mode' || key === 'ranch_feed_organic_window_mode') {
+        if (typeof value !== 'string' || !RANCH_FEED_WINDOW_MODES.includes(value as RanchFeedWindowMode)) {
+            throw Object.assign(new Error('请选择有效的罐头窗口口径'), { code: 'INVALID_CONFIG' });
+        }
+        return value;
+    }
+    if (key === 'ranch_feed_normal_window_percent' || key === 'ranch_feed_organic_window_percent') {
+        const percent = Number(value);
+        if (!Number.isInteger(percent) || percent < 1 || percent > 100) {
+            throw Object.assign(new Error('罐头阶段占比必须是 1–100 的整数百分比'), { code: 'INVALID_CONFIG' });
+        }
+        return percent;
     }
     if (key === 'ranch_strategy' || key === 'ranch_bag_fallback') {
         const allowed = key === 'ranch_strategy' ? ['level', 'preferred', 'bag_priority'] : ['level', 'preferred'];
