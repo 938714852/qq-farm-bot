@@ -1,29 +1,24 @@
 /**
  * 活动作物 / 活动道具补录表。
  *
- * ⚠️ 现状（2026-11-27 起）：官方 `ItemInfo.json` 已包含 20307 / 40307 / 1040307，
- * 官方 `EventPlants.json` 已包含 1020307 红薯，所以本表的名称与作物结构基本走不到了。
- * 保留它只作两道兜底：
- *   1. 手机缓存 / 上游配置更新滞后、EventPlants 缺失该作物时
- *   2. 还没进 EventPlants 的下一期活动作物，先临时补名称和映射
+ * ⚠️ 现状（2026-11-30 起）：红薯 1020307 / 黄金·红薯 1120307 已**并入官方 `Plant.json`**
+ * （与上游 bc7f235c 对齐，`EventPlants.json` 中的重复条目已删除），官方 `ItemInfo.json`
+ * 也包含 20307 / 40307 / 1040307。所以名称、生长阶段、经验、土地等级现在全部来自官方主表，
+ * 本表**不再承担**这些字段的兜底。
  *
- * 新增活动作物时优先走 EventPlants.json；只有在确定官方配置拿不到时才加到这里。
+ * 保留本表的三件事，缺一不可：
+ *   1. `isActivitySeed()` —— 背包排序时把活动种子排在普通种子之前（有期限，不种就作废）。
+ *      它读的是本表静态数据，与 Plant.json 无关，所以作物进主表后这个行为仍然生效。
+ *   2. 贴图兜底 —— 新增 png 后未重启 core（图片索引没刷新）时，仍能拿到图片 URL。
+ *   3. 下一期活动作物在官方配置更新前的临时补录（拿不到官方配置时才加）。
  *
- * 原始背景：活动临时作物（例如「以薯换福」的红薯 1020307 / 种子 20307 / 果实 40307 /
- * 超变果实 1040307）不在官方静态配置 Plant.json / ItemInfo.json 里，因此：
- *   - 名称会退化成「植物1020307」「物品40307」
- *   - 端口展示拿不到 seed_id，`seedImage` 为空，卡片只剩占位小芽
- *   - 背包拿不到贴图，卡片只剩「物」占位字
+ * 新增活动作物时：优先等官方 `Plant.json` / `EventPlants.json`，实在拿不到才加到这里。
  *
- * 这里只补「展示层需要的东西」：作物名称 / 种子 ID / 果实 ID / 贴图地址，
- * 以及物品侧的名称、类型（5 种子 / 6 果实 / 17 超变果实）与贴图。
- * 刻意不写进 Plant.json / ItemInfo.json，因为 getPlantById() 有配置就意味着
- * getAllSeeds() 会把活动种子当成普通作物暴露给种植策略，可能被自动种植消耗掉。
+ * 原始背景：活动临时作物早期不在官方 `Plant.json` / `ItemInfo.json` 里，
+ * 名称会退化成「植物1020307」，`seedImage` 为空，背包卡片只剩「物」占位字。
  *
  * 贴图放在 gameConfig/seed_images_named/seed_images/ 下，命名沿用官方的
  * `{ID}.png` 规则，同一张图可以落多个文件名（作物 / 种子 / 果实各一份）。
- *
- * 拿到包含活动作物的官方配置后，整个文件可以直接删掉。
  */
 
 export interface ActivityCropOverride {
@@ -78,6 +73,10 @@ const ACTIVITY_CROP_LIST: ActivityCropOverride[] = [
 ];
 
 const ACTIVITY_ITEM_LIST: ActivityItemOverride[] = [
+    // 活动货币：ItemInfo 里 asset_name / icon_res 都是空，只能靠 seed_images 的文件名命中；
+    // 这里再登记一份，图片索引没扫到（新增图后未重启）时也能拿到 URL。
+    { id: 1032, type: 0, name: '蜜薯', image: `${IMAGE_BASE}/1032.png` },
+    { id: 1033, type: 0, name: '福气币', image: `${IMAGE_BASE}/1033.png` },
     { id: 20307, type: 5, name: '红薯种子', image: `${IMAGE_BASE}/20307.png` },
     { id: 40307, type: 6, name: '红薯', image: `${IMAGE_BASE}/40307.png` },
     { id: 1040307, type: 17, name: '黄金·红薯', image: `${IMAGE_BASE}/1040307.png` },

@@ -15,20 +15,35 @@ const CORE = path.resolve(__dirname, '..');
 const proto = require(path.join(CORE, 'dist/utils/proto'));
 const gameConfig = require(path.join(CORE, 'dist/config/gameConfig'));
 
-test('activity seed is plantable: getPlantBySeedId returns a synthesized plant', () => {
+test('activity seed is plantable: official Plant entry covers 红薯', () => {
+    // 2026-11-30 起红薯/黄金·红薯已并入官方 Plant.json（与上游 bc7f235c 对齐），
+    // 走的是官方全量字段，不再是 EventPlants 合成的简版。
     const plant = gameConfig.getPlantBySeedId(20307);
-    assert.ok(plant, '红薯种子应有合成 Plant 条目');
+    assert.ok(plant, '红薯应有 Plant 条目');
     assert.equal(plant.name, '红薯');
     assert.equal(plant.seed_id, 20307);
     assert.equal(plant.fruit.id, 40307);
-    assert.ok(Number(plant.size) >= 1, 'size 用于地块布局，必须 >= 1');
+    // 官方主表用 size 留空表示单格（全表 302/325 都是这样），
+    // 布局侧统一按 Math.max(1, size || 1) 兜底，见 planting.ts 的 getPlantSizeBySeedId。
+    assert.ok(plant.size == null || Number(plant.size) >= 1, 'size 只能是空或 >= 1');
+    assert.equal(plant.land_level_need, 1);
+    assert.equal(plant.exp, 1440);
+    assert.ok(String(plant.grow_phases).includes('种子:8640'), '应有完整生长阶段');
+    assert.equal(gameConfig.getPlantGrowTime(1020307), 43200, '生长总时长应为 12 小时');
+    assert.equal(gameConfig.getPlantGrowPhases(1020307).length, 6);
     assert.equal(gameConfig.isActivitySeed(20307), true);
     assert.equal(gameConfig.isActivitySeed(20002), false);
 });
 
-test('activity seeds stay out of the shop/config seed pool', () => {
-    // getAllSeeds 只来自 Plant.json，活动种子不能混进去（否则商店兜底列表/图鉴会被污染）
-    assert.equal(gameConfig.getAllSeeds().some(seed => seed.seedId === 20307), false);
+test('activity seed merged into the official Plant table, single source of truth', () => {
+    // 上游 bc7f235c 起，红薯与黄金·红薯已并入官方 Plant.json，EventPlants.json 不再重复登记。
+    // 因此 getAllSeeds() 会包含红薯（它已是常驻作物），而活动表里不应再有同 id 条目。
+    const seeds = gameConfig.getAllSeeds();
+    assert.ok(seeds.some(seed => seed.seedId === 20307), '红薯已进官方主表，应出现在种子池');
+
+    const eventPlants = require(path.join(CORE, 'src/gameConfig/EventPlants.json'));
+    assert.equal(eventPlants.some(p => p.id === 1020307), false, 'EventPlants 不应重复登记已入主表的作物');
+    assert.equal(eventPlants.some(p => p.seed_id === 20307), false);
 });
 
 test('getBagSeeds picks up 红薯种子 and ignores fruits', async () => {

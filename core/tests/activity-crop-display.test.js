@@ -96,6 +96,8 @@ test('activity crop names cascade to seed, fruit and golden variant', () => {
     assert.equal(getMutantDisplayPlantId(1020307, []), 1020307);
 });
 
-test('activity items stay out of the auto-planting seed pool', () => {
-    assert.equal(getAllSeeds().some(seed => seed.seedId === 20307), false);
+test('activity crop merged into the official table shows up in the seed pool', () => {
+    // 红薯已并入官方 Plant.json（与上游 bc7f235c 对齐），EventPlants 不再重复登记，
+    // 所以它现在是常驻作物，getAllSeeds() 应当包含它。
+    assert.equal(getAllSeeds().some(seed => seed.seedId === 20307), true);
 });
