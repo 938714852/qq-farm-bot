@@ -1,5 +1,5 @@
 import type { RanchFeedRule } from '../../config/ranch-automation';
-import { ranchFeedRule, ranchFeedRuleText, ranchMatchesFeedStage } from '../../config/ranch-automation';
+import { ranchFeedRule, ranchMatchesFeedStage } from '../../config/ranch-automation';
 export {};
 
 const { rpc, inScene } = require('./transport');
@@ -177,9 +177,10 @@ async function planAction(action: string, input: any, raw: any, produceTargets?:
         const animals = unused.filter(animal => ranchMatchesFeedStage(animal, strategy, nowSeconds * 1000));
         if (!animals.length) plan.message = feedable.length ? `${scope ? `${scope}里` : ''}${canName}本轮已使用` : `${scope ? `${scope}里` : '当前'}没有可喂养的动物`;
         if (unused.length && !animals.length) {
+            // 规则名已经在日志前缀里带出来了，这里只讲清楚「为什么没喂」，不要再重复一遍规则。
             plan.message = strategy.stage === 'longest'
                 ? `${scope ? `${scope}里` : '当前'}没有处于最长生长阶段的可喂养动物`
-                : `${scope ? `${scope}里` : '当前'}没有符合「${ranchFeedRuleText(strategy)}」的可喂养动物`;
+                : `${scope ? `${scope}里` : '当前'}还没有到点可喂的动物`;
         }
         plan.payload = { targets: animalRefs(animals), bucket_type: bucketType };
         const maxSeconds = animals.reduce((sum, animal) => {

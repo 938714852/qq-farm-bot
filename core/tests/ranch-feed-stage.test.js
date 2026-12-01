@@ -61,17 +61,34 @@ test('旧值语义保持不变：near_harvest 固定 10 分钟、to_production �
     assert.equal(ranchMatchesFeedStage(animal(1, {}), rule('any'), NOW), true);
 });
 
+test('用户口径：距下一次生产 / 下一次收获还剩 1 小时内才喂', () => {
+    // 成长期剩 60 分钟进生产期：有机罐头 60 分钟窗口命中，剩 61 分钟不命中。
+    const toProduce = rule('stage_within', 3, 60);
+    assert.equal(ranchMatchesFeedStage(animal(2, { grow: 59 }), toProduce, NOW), true);
+    assert.equal(ranchMatchesFeedStage(animal(2, { grow: 60 }), toProduce, NOW), true);
+    assert.equal(ranchMatchesFeedStage(animal(2, { grow: 61 }), toProduce, NOW), false);
+    // 成熟期剩 60 分钟可收获：普通罐头 60 分钟窗口命中。
+    const toHarvest = rule('stage_within', 5, 60);
+    assert.equal(ranchMatchesFeedStage(animal(4, { mature: 30 }), toHarvest, NOW), true);
+    assert.equal(ranchMatchesFeedStage(animal(4, { mature: 90 }), toHarvest, NOW), false);
+    // 已经能产 / 能收的先交给生产、收获，不烧罐头。
+    assert.equal(ranchMatchesFeedStage(animal(4, { mature: 30 }, { can_harvest: true }), toHarvest, NOW), false);
+    assert.equal(ranchMatchesFeedStage(animal(2, { grow: 30 }, { can_deliver: true }), toProduce, NOW), false);
+    // 阶段不匹配：已经在生产期的，不会再被「催生产」规则抓到。
+    assert.equal(ranchMatchesFeedStage(animal(3, { produce: 30 }), toProduce, NOW), false);
+});
+
 test('配置解析：stage_within 用可配窗口，near_harvest 仍用固定 10 分钟', () => {
-    const resolved = ranchFeedRule({ ranch_feed_normal_stage: 'stage_within', ranch_feed_normal_goal_stage: 4, ranch_feed_normal_window_minutes: 15 }, 'normal');
-    assert.deepEqual([resolved.stage, resolved.goalStage, resolved.windowMs], ['stage_within', 4, 15 * MINUTE]);
-    assert.equal(ranchFeedRuleText(resolved), '距进入成熟期前 15 分钟内');
+    const resolved = ranchFeedRule({ ranch_feed_normal_stage: 'stage_within', ranch_feed_normal_goal_stage: 5, ranch_feed_normal_window_minutes: 15 }, 'normal');
+    assert.deepEqual([resolved.stage, resolved.goalStage, resolved.windowMs], ['stage_within', 5, 15 * MINUTE]);
+    assert.equal(ranchFeedRuleText(resolved), '距下一次收获 15 分钟内');
 
     const legacy = ranchFeedRule({ ranch_feed_organic_stage: 'near_harvest', ranch_feed_organic_window_minutes: 45 }, 'organic');
     assert.equal(legacy.windowMs, RANCH_NEAR_HARVEST_MS, '旧时机不吃新窗口');
 
     // 缺省时退回 any，不会因为少字段抛出
     assert.equal(ranchFeedRule({}, 'normal').stage, 'any');
-    assert.equal(ranchFeedRuleKey(resolved), 'stage_within:4:900000:minutes:0');
+    assert.equal(ranchFeedRuleKey(resolved), 'stage_within:5:900000:minutes:0');
 
     // 占比口径：windowMs 被忽略，文字走百分比
     const byRatio = ranchFeedRule({
@@ -79,10 +96,11 @@ test('配置解析：stage_within 用可配窗口，near_harvest 仍用固定 10
         ranch_feed_organic_window_mode: 'stage_ratio', ranch_feed_organic_window_percent: 100,
     }, 'organic');
     assert.deepEqual([byRatio.windowMode, byRatio.windowRatio], ['stage_ratio', 1]);
-    assert.equal(ranchFeedRuleText(byRatio), '进入生产期前整个阶段');
-    assert.equal(ranchFeedRuleText(ratioRule('stage_within', 4, 50)), '进入成熟期前 50% 阶段内');
+    assert.equal(ranchFeedRuleText(byRatio), '下一次生产前的整个阶段');
+    assert.equal(ranchFeedRuleText(ratioRule('stage_within', 5, 50)), '下一次收获前 50% 阶段内');
     // 固定分钟进整小时时用「小时」文案
-    assert.equal(ranchFeedRuleText(rule('stage_within', 4, 360)), '距进入成熟期前 6 小时内');
+    assert.equal(ranchFeedRuleText(rule('stage_within', 5, 360)), '距下一次收获 6 小时内');
+    assert.equal(ranchFeedRuleText(rule('stage_within', 3, 60)), '距下一次生产 1 小时内');
 });
 
 test('按阶段占比：100% = 整个阶段（一进入该阶段就喂），50% = 阶段过半后', () => {
@@ -181,15 +199,15 @@ test('新增配置键在账号配置白名单内并可往返保存', () => {
     for (const key of ['ranch_feed_normal_goal_stage', 'ranch_feed_normal_window_minutes', 'ranch_feed_normal_window_mode', 'ranch_feed_normal_window_percent', 'ranch_feed_organic_goal_stage', 'ranch_feed_organic_window_minutes', 'ranch_feed_organic_window_mode', 'ranch_feed_organic_window_percent']) {
         assert.ok(Object.hasOwn(DEFAULT_ACCOUNT_CONFIG.automation, key), `${key} 应进入默认配置（否则保存时会被白名单丢弃）`);
     }
-    // 默认口径：两种罐头都是「进入目标阶段后整段加速」。stage_within 已停用，仅保留兼容。
-    assert.equal(DEFAULT_ACCOUNT_CONFIG.automation.ranch_feed_normal_stage, 'stage_after');
-    assert.equal(DEFAULT_ACCOUNT_CONFIG.automation.ranch_feed_normal_goal_stage, 4);
-    assert.equal(DEFAULT_ACCOUNT_CONFIG.automation.ranch_feed_normal_window_mode, 'stage_ratio');
-    assert.equal(DEFAULT_ACCOUNT_CONFIG.automation.ranch_feed_normal_window_percent, 100);
-    assert.equal(DEFAULT_ACCOUNT_CONFIG.automation.ranch_feed_organic_stage, 'stage_after');
+    // 默认口径：两种罐头都是「快到点才喂」——普通催收获、有机催生产，窗口 60 分钟。
+    assert.equal(DEFAULT_ACCOUNT_CONFIG.automation.ranch_feed_normal_stage, 'stage_within');
+    assert.equal(DEFAULT_ACCOUNT_CONFIG.automation.ranch_feed_normal_goal_stage, 5);
+    assert.equal(DEFAULT_ACCOUNT_CONFIG.automation.ranch_feed_normal_window_mode, 'minutes');
+    assert.equal(DEFAULT_ACCOUNT_CONFIG.automation.ranch_feed_normal_window_minutes, 60);
+    assert.equal(DEFAULT_ACCOUNT_CONFIG.automation.ranch_feed_organic_stage, 'stage_within');
     assert.equal(DEFAULT_ACCOUNT_CONFIG.automation.ranch_feed_organic_goal_stage, 3);
-    assert.equal(DEFAULT_ACCOUNT_CONFIG.automation.ranch_feed_organic_window_mode, 'stage_ratio');
-    assert.equal(DEFAULT_ACCOUNT_CONFIG.automation.ranch_feed_organic_window_percent, 100);
+    assert.equal(DEFAULT_ACCOUNT_CONFIG.automation.ranch_feed_organic_window_mode, 'minutes');
+    assert.equal(DEFAULT_ACCOUNT_CONFIG.automation.ranch_feed_organic_window_minutes, 60);
 
     const cfg = normalizeAccountConfig({
         automation: { ranch_feed_normal_goal_stage: 5, ranch_feed_organic_window_minutes: 45, ranch_feed_organic_stage: 'stage_within' },

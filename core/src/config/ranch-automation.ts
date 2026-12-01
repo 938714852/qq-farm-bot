@@ -1,7 +1,8 @@
 import { animalMap, cubMap } from './ranch-animals';
 
-// stage_within（进入目标阶段前的窗口）已停用：面板不再提供，老配置会由
-// account-config 的 upgradeFeedStage() 自动升级成 stage_after。保留枚举只为兼容旧数据校验。
+// 主口径是 stage_within：距「下一次生产 / 下一次收获」还剩 N 分钟以内才喂。
+// 罐头的实质是扣掉当前阶段的剩余时间，所以快到点时才喂最省——正好跨过阶段线。
+// stage_after（进入阶段之后才喂）保留给「刚进阶段就整段加速」的老用法。
 const RANCH_FEED_STAGES = ['any', 'longest', 'to_production', 'near_harvest', 'stage_within', 'stage_after'] as const;
 export type RanchFeedStage = typeof RANCH_FEED_STAGES[number];
 export const RANCH_NEAR_HARVEST_MS = 10 * 60_000;
@@ -11,10 +12,10 @@ export const RANCH_FEED_WINDOW_MAX_MINUTES = 1440;
 
 /** 罐头「距目标阶段 N 分钟内」模式可选的目标阶段；阶段编号与协议 stage 一致。 */
 export const RANCH_FEED_GOAL_STAGES = [
-    { value: 2, label: '进入成长期' },
-    { value: 3, label: '进入生产期' },
-    { value: 4, label: '进入成熟期' },
-    { value: 5, label: '成熟期结束（可收获）' },
+    { value: 2, label: '下一次成长' },
+    { value: 3, label: '下一次生产' },
+    { value: 4, label: '成熟期开始' },
+    { value: 5, label: '下一次收获' },
 ] as const;
 const RANCH_FEED_GOAL_LABELS: Record<number, string> = Object.fromEntries(RANCH_FEED_GOAL_STAGES.map(row => [row.value, row.label]));
 /** stage_after 用阶段名（不带「进入」），例如「生产期」。 */
@@ -105,20 +106,26 @@ function ranchRatioText(ratio: number): string {
     return String(percent);
 }
 
+/** 时长文案：整小时用「N 小时」，其余用「N 分钟」。日志与面板共用。 */
+export function ranchDurationText(ms: number): string {
+    const minutes = Math.max(1, Math.round(ms / 60_000));
+    if (minutes >= 60 && minutes % 60 === 0) return `${minutes / 60} 小时`;
+    return `${minutes} 分钟`;
+}
+
 /** 规则的中文说明，日志与前端提示共用一套口径。 */
 export function ranchFeedRuleText(rule: RanchFeedRule): string {
     if (rule.stage === 'longest') return '仅最长阶段';
     if (rule.stage === 'to_production') return '成长期加速到生产期';
     if (rule.stage === 'near_harvest') return '距收获 10 分钟内';
+    // 距「下一次生产 / 下一次收获」还剩 N 分钟以内：到点前喂，罐头直接把人推过阶段线。
     if (rule.stage === 'stage_within') {
         const goal = RANCH_FEED_GOAL_LABELS[rule.goalStage] || '目标阶段';
         if (rule.windowMode === 'stage_ratio') {
-            if (rule.windowRatio >= 1) return `${goal}前整个阶段`;
+            if (rule.windowRatio >= 1) return `${goal}前的整个阶段`;
             return `${goal}前 ${ranchRatioText(rule.windowRatio)}% 阶段内`;
         }
-        const minutes = Math.max(1, Math.round(rule.windowMs / 60_000));
-        if (minutes >= 60 && minutes % 60 === 0) return `距${goal}前 ${minutes / 60} 小时内`;
-        return `距${goal}前 ${minutes} 分钟内`;
+        return `距${goal} ${ranchDurationText(rule.windowMs)}内`;
     }
     // 已进入目标阶段后的一段窗口内喂，直到能生产 / 能收获为止。
     if (rule.stage === 'stage_after') {
@@ -127,9 +134,7 @@ export function ranchFeedRuleText(rule: RanchFeedRule): string {
             if (rule.windowRatio >= 1) return `${name}整段加速`;
             return `进入${name}后前 ${ranchRatioText(rule.windowRatio)}% 阶段内`;
         }
-        const minutes = Math.max(1, Math.round(rule.windowMs / 60_000));
-        if (minutes >= 60 && minutes % 60 === 0) return `进入${name}后 ${minutes / 60} 小时内`;
-        return `进入${name}后 ${minutes} 分钟内`;
+        return `进入${name}后 ${ranchDurationText(rule.windowMs)}内`;
     }
     return '任意阶段';
 }
@@ -150,6 +155,8 @@ export function ranchMatchesFeedStage(animal: any, rule: RanchFeedRule, nowMs: n
     // 距目标阶段 N 分钟内：只喂「当前阶段正好是目标阶段前一个」且距离进入目标阶段 ≤ 窗口的动物。
     if (stage === 'stage_within') {
         if (animal.stage !== rule.goalStage - 1) return false;
+        // 已经能产 / 能收的先让生产、收获动作处理掉，别把罐头烧在马上就能白拿的时刻。
+        if (animal.can_deliver || animal.can_harvest) return false;
         const remaining = ranchStageEnterAtMs(animal, rule.goalStage) - nowMs;
         return remaining > 0 && remaining <= ranchFeedWindowMs(animal, rule);
     }
@@ -189,16 +196,18 @@ export const RANCH_AUTOMATION_DEFAULTS = {
     ranch_grass_threshold_percent: 20,
     ranch_fill_cans: true,
     ranch_feed_normal: true,
-    ranch_feed_normal_stage: 'stage_after' as RanchFeedStage,
-    ranch_feed_normal_goal_stage: 4,
-    ranch_feed_normal_window_mode: 'stage_ratio' as RanchFeedWindowMode,
-    ranch_feed_normal_window_minutes: 10,
+    // 普通罐头默认催收获：动物在成熟期、离能收走还剩 60 分钟内就喂，直接变成可收获。
+    ranch_feed_normal_stage: 'stage_within' as RanchFeedStage,
+    ranch_feed_normal_goal_stage: 5,
+    ranch_feed_normal_window_mode: 'minutes' as RanchFeedWindowMode,
+    ranch_feed_normal_window_minutes: 60,
     ranch_feed_normal_window_percent: 100,
     ranch_feed_organic: true,
-    ranch_feed_organic_stage: 'stage_after' as RanchFeedStage,
+    // 有机罐头默认催生产：动物在成长期、离能产蛋/产奶还剩 60 分钟内就喂，直接跨进生产期。
+    ranch_feed_organic_stage: 'stage_within' as RanchFeedStage,
     ranch_feed_organic_goal_stage: 3,
-    ranch_feed_organic_window_mode: 'stage_ratio' as RanchFeedWindowMode,
-    ranch_feed_organic_window_minutes: 30,
+    ranch_feed_organic_window_mode: 'minutes' as RanchFeedWindowMode,
+    ranch_feed_organic_window_minutes: 60,
     ranch_feed_organic_window_percent: 100,
     ranch_clean: true,
     ranch_stroke: true,

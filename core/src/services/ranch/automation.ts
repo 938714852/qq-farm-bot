@@ -6,7 +6,7 @@ import { postToMaster } from '../friend/gid-manager';
 export {};
 
 const { RANCH_SWITCH_KEYS, RANCH_MARKET_SWITCH_KEYS, RANCH_MARKET_SWITCH_BY_CURRENCY, isRanchMarketEnabled,
-    ranchFeedRule, ranchFeedRuleKey, ranchFeedRuleText, ranchStageEnterAtMs, ranchFeedWindowMs } = require('../../config/ranch-automation');
+    ranchFeedRule, ranchFeedRuleKey, ranchFeedRuleText, ranchStageEnterAtMs, ranchFeedWindowMs, ranchDurationText } = require('../../config/ranch-automation');
 const { getAutomation, getRanchFriendBlacklist } = require('../../models/store');
 const { inScene, isUnlocked } = require('./transport');
 const { loadRaw, isPendingShed, shedAwaitingActivation, snapshot, inventory, catalog, market, readMarketRotation, balance } = require('./state');
@@ -299,7 +299,7 @@ async function run(options: { farmDeadline?: () => number; canContinue?: () => b
                     }
                     cycleChanged = true;
                     if (canLabel) {
-                        logCanFeed(canLabel, `喂养完成，目标 ${quote.count} 只，消耗 ${result.costs[0].count} 秒，桶内剩余 ${result.bucketRemainingSeconds} 秒`, 'ok');
+                        logCanFeed(canLabel, `喂养完成：${quote.count} 只，扣掉罐头 ${ranchDurationText(result.costs[0].count * 1000)}，桶里还剩 ${ranchDurationText(result.bucketRemainingSeconds * 1000)}`, 'ok');
                     } else {
                         log('牧场', `${quote.label}${result.notice ? `：${result.notice}` : '完成'}`, { module: 'ranch', event: `ranch_${action}`, result: 'ok' });
                     }

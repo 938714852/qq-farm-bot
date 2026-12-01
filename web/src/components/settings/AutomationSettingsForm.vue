@@ -90,31 +90,35 @@ const ranchStrategies = [
   { label: '优先背包幼崽', value: 'bag_priority' },
 ]
 const ranchFeedStages = [
-  { label: '可喂养时就用', value: 'any' },
+  { label: '能喂就喂（不看时机）', value: 'any' },
+  { label: '快到点才喂（还剩多久产 / 收）', value: 'stage_within' },
+  { label: '刚进阶段就喂（进阶段后多久内）', value: 'stage_after' },
   { label: '仅最长阶段', value: 'longest' },
-  { label: '成长期 · 加速到生产期', value: 'to_production' },
-  { label: '成熟期 · 距收获 10 分钟内', value: 'near_harvest' },
-  { label: '进入指定阶段后的一定窗口内', value: 'stage_after' },
 ]
 // 窗口口径：固定分钟，或按该动物当前阶段实际时长占比（100% = 整个阶段）。
 const ranchFeedWindowModes = [
   { label: '固定分钟数', value: 'minutes' },
   { label: '按阶段时长占比', value: 'stage_ratio' },
 ]
-// 只有「距指定阶段」需要再选目标阶段和窗口。
+// 只有「带时间窗」的时机需要再选目标阶段和窗口。
 const ranchFeedWindows = [
   { key: 'ranch_feed_normal', label: '普通罐头', stageKey: 'ranch_feed_normal_stage', goalKey: 'ranch_feed_normal_goal_stage', modeKey: 'ranch_feed_normal_window_mode', windowKey: 'ranch_feed_normal_window_minutes', percentKey: 'ranch_feed_normal_window_percent' },
   { key: 'ranch_feed_organic', label: '有机罐头', stageKey: 'ranch_feed_organic_stage', goalKey: 'ranch_feed_organic_goal_stage', modeKey: 'ranch_feed_organic_window_mode', windowKey: 'ranch_feed_organic_window_minutes', percentKey: 'ranch_feed_organic_window_percent' },
 ] as const
 const ranchFeedGoalStages = [
-  { label: '进入成长期', value: 2 },
-  { label: '进入生产期', value: 3 },
-  { label: '进入成熟期', value: 4 },
-  { label: '成熟期结束（可收获）', value: 5 },
+  { label: '下一次成长', value: 2 },
+  { label: '下一次生产（开始产蛋 / 产奶）', value: 3 },
+  { label: '成熟期开始（这时还收不了）', value: 4 },
+  { label: '下一次收获（可以直接收走）', value: 5 },
 ]
 
 // 阶段占比允许自由填写：可以直接写百分比（37.5），也可以写分数（3/8），内部统一存成 0–100 的数值。
 const ranchFeedPercentDraft = reactive<Record<string, string>>({})
+
+/** 只有「带时间窗」的时机才需要再填目标阶段和窗口。 */
+function isWindowedFeedStage(stage: unknown): boolean {
+  return stage === 'stage_within' || stage === 'stage_after'
+}
 
 // 切换账号时清掉输入草稿，避免上一份配置里的分数文本串到新账号。
 watch(() => props.accountId, () => {
@@ -191,12 +195,15 @@ function updateRanchFeedPercent(key: string, value?: string | number | null) {
               />
             </div>
             <template v-for="feed in ranchFeedWindows" :key="`${feed.key}-window`">
-              <div v-if="settings.automation[feed.stageKey] === 'stage_after'" class="automation-setting-item col-span-full">
+              <div
+                v-if="isWindowedFeedStage(settings.automation[feed.stageKey])"
+                class="automation-setting-item col-span-full"
+              >
                 <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
                   <BaseSelect
                     v-model="settings.automation[feed.goalKey]"
-                    :label="`${feed.label}：从哪个阶段开始`"
-                    :aria-label="`${feed.label}：从哪个阶段开始`"
+                    :label="settings.automation[feed.stageKey] === 'stage_after' ? `${feed.label}：从哪个阶段开始喂` : `${feed.label}：快到哪个点才喂`"
+                    :aria-label="settings.automation[feed.stageKey] === 'stage_after' ? `${feed.label}：从哪个阶段开始喂` : `${feed.label}：快到哪个点才喂`"
                     size="small"
                     :options="ranchFeedGoalStages.filter(stage => stage.value >= 2)"
                     :disabled="!settings.automation[feed.key]"
@@ -217,8 +224,8 @@ function updateRanchFeedPercent(key: string, value?: string | number | null) {
                     min="1"
                     max="1440"
                     step="1"
-                    :label="`${feed.label}：进入该阶段后多少分钟内喂养`"
-                    :placeholder="feed.key === 'ranch_feed_normal' ? '10' : '30'"
+                    :label="settings.automation[feed.stageKey] === 'stage_after' ? `${feed.label}：进入该阶段后多少分钟以内` : `${feed.label}：距该点还剩多少分钟以内`"
+                    placeholder="60"
                     :disabled="!settings.automation[feed.key]"
                   />
                   <BaseInput
@@ -226,14 +233,20 @@ function updateRanchFeedPercent(key: string, value?: string | number | null) {
                     :model-value="ranchFeedPercentValue(feed.percentKey)"
                     class="w-full"
                     type="text"
-                    :label="`${feed.label}：进入该阶段后多少比例内喂养（%）`"
+                    :label="settings.automation[feed.stageKey] === 'stage_after' ? `${feed.label}：进入该阶段后多少比例内（%）` : `${feed.label}：该点前多少比例阶段内（%）`"
                     placeholder="100 或 37.5 或 3/8"
                     :disabled="!settings.automation[feed.key]"
                     @update:model-value="value => updateRanchFeedPercent(feed.percentKey, value)"
                   />
                 </div>
-                <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                  窗口从「进入目标阶段」那一刻往后算：固定分钟最多 1440；占比可自由填写，支持小数（37.5）和分数（3/8），100% = 整个阶段都喂，生产期有多轮时每一轮都会覆盖。可生产 / 可收获的个体自动跳过。
+                <p v-if="settings.automation[feed.stageKey] === 'stage_after'" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                  进入目标阶段就开始喂，窗口从跨进阶段那一刻往后算。分钟最多 1440；占比可填 100（整段）、37.5、3/8。已经能产 / 能收的个体自动跳过。
+                </p>
+                <p v-else class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                  罐头扣的是「当前阶段剩余时间」，所以快到点才喂最省：填 60 就是「还剩 1 小时以内」。
+                  选「下一次生产」——动物在成长期、离能产蛋 / 产奶还剩 1 小时，喂完直接进生产期；
+                  选「下一次收获」——动物在成熟期、离能收走还剩 1 小时，喂完立刻变可收获。
+                  生产期有多轮产出的，这里只管第一次进入生产期那一刻；已经能产 / 能收的个体自动跳过。
                 </p>
               </div>
             </template>

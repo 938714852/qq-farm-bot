@@ -85,18 +85,53 @@ function ensureAccountConfig(accountId: unknown, options: { persist?: boolean } 
 }
 
 /**
- * 罐头时机升级：不再提供「进入目标阶段前」的时间窗口（stage_within），
- * 统一改成「进入目标阶段后」的整段窗口（stage_after + 阶段占比 100%）。
- * 生产期有多轮时会覆盖每一轮，避免旧口径把「已经进入阶段」的动物漏掉。
+ * 罐头时机口径迁移。
+ *
+ * 主口径是「距下一次生产 / 下一次收获还剩 N 分钟以内」（stage_within）：罐头扣的就是当前阶段剩余时间，
+ * 快到点时才喂最省，一次刚好跨过阶段线。
+ *
+ * 这里要收拾两种历史数据：
+ * 1. 上一版自动升级出来的 stage_after + 阶段占比（语义反了：要进入阶段之后才喂，等于永远赶不上「到点」）；
+ *    这类配置指纹明确（stage_after 且 window_mode=stage_ratio），迁回 stage_within + 固定分钟，按罐头类型给默认目标。
+ * 2. 更早的 stage_within + 阶段占比（旧口径写的是「目标阶段前整个阶段」），只把口径改成固定分钟，用户选的分钟数不动。
+ *
+ * 手动配置的 stage_after + 固定分钟（「刚进阶段就整段加速」）保留原样，不动。
  */
 function upgradeFeedStage(automation: Record<string, any>, accountId?: unknown): void {
     const patch: Record<string, any> = {};
+    // 普通罐头催收获、有机罐头催生产，与默认值保持一致。
+    const fallback: Record<string, { goalStage: number; minutes: number }> = {
+        normal: { goalStage: 5, minutes: 60 },
+        organic: { goalStage: 3, minutes: 60 },
+    };
     for (const kind of ['normal', 'organic']) {
         const prefix = `ranch_feed_${kind}`;
-        if (automation[`${prefix}_stage`] !== 'stage_within') continue;
-        patch[`${prefix}_stage`] = 'stage_after';
-        patch[`${prefix}_window_mode`] = 'stage_ratio';
-        patch[`${prefix}_window_percent`] = 100;
+        const stage = automation[`${prefix}_stage`];
+        // 两个更老的固定时机也并到主口径，面板下拉里不再出现它们。
+        if (stage === 'to_production') {
+            Object.assign(patch, {
+                [`${prefix}_stage`]: 'stage_within', [`${prefix}_goal_stage`]: 3,
+                [`${prefix}_window_mode`]: 'minutes', [`${prefix}_window_minutes`]: 1440,
+            });
+            continue;
+        }
+        if (stage === 'near_harvest') {
+            Object.assign(patch, {
+                [`${prefix}_stage`]: 'stage_within', [`${prefix}_goal_stage`]: 5,
+                [`${prefix}_window_mode`]: 'minutes', [`${prefix}_window_minutes`]: 10,
+            });
+            continue;
+        }
+        const byRatio = automation[`${prefix}_window_mode`] === 'stage_ratio';
+        const fromStageAfter = stage === 'stage_after' && byRatio;
+        const fromStageWithin = stage === 'stage_within' && byRatio;
+        if (!fromStageAfter && !fromStageWithin) continue;
+        if (fromStageAfter) {
+            patch[`${prefix}_goal_stage`] = fallback[kind].goalStage;
+            patch[`${prefix}_window_minutes`] = fallback[kind].minutes;
+        }
+        patch[`${prefix}_stage`] = 'stage_within';
+        patch[`${prefix}_window_mode`] = 'minutes';
     }
     if (!Object.keys(patch).length) return;
     Object.assign(automation, patch);
