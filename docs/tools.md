@@ -10,6 +10,9 @@
 | `sniff-asset-urls.js` | 自带 MITM 代理，记录客户端真实请求的资源 URL（免第三方抓包工具） |
 | `extract-cdn-from-capture.js` | 从抓包导出（HAR / URL 文本）提取 CDN 基址与 bundle 版本，免反编译 |
 | `download-game-images.js` | 根据游戏配置和 Cocos manifest 下载准确的 PNG 资源 |
+| `audit-asset-alignment.js` | 只读体检：配置声明的名称/贴图与磁盘 png 是否对得上 |
+| `check-capture.js` | 读嗅探日志，判断是否抓到目标 bundle 版本并打印下载命令 |
+| `har-scan.js` | 扫描 HAR，统计域名并找出小游戏资源 CDN 请求 |
 | `decode-latest-protocols.js` | 解码选定的 WebSocket 抓包并保留未知 protobuf 字段 |
 | `analyze-keepalive-capture.js` | 只输出非敏感的版本、心跳和 Gateway Token 形态统计 |
 | `decode-shop-protocols.js` | 解码神秘商人、商城列表、购买响应及相关通知 |
@@ -281,6 +284,30 @@ node tools/download-game-images.js --help
 - 下载或替换失败：保留原文件。
 
 工具不会删除输出目录中已有的额外图片。
+
+## 资源对齐体检
+
+`audit-asset-alignment.js` 回答一个问题：当前仓库的「名称 + 贴图」和官方配置之间还差什么。只读，不写任何文件。
+
+```bash
+node tools/audit-asset-alignment.js            # 人读报告
+node tools/audit-asset-alignment.js --json      # 机器可读
+node tools/audit-asset-alignment.js --strict    # 有 error 时退出码 1，可进 CI
+node tools/audit-asset-alignment.js --only event
+```
+
+检查范围：
+
+- `EventPlants.json` 每条活动作物：`name`、`seed_id`、`fruit_id`、`asset_name`，以及作物/种子/果实三张 `png` 是否齐全；
+- `Plant.json` 每个常驻作物的三张图；
+- `ItemInfo.json` 中 `type=5/6/17`（种子/果实/超变果实）的道具图；
+- 按命名规则推导的黄金态 id 是否在配置表里、是否有图。
+
+分级口径：`error` = 会出现「植物1020307」这类裸 ID 或空白图，必须处理；`warn` = 可能退化；`info` = 只影响展示（黄金态、官方本就无种子的 `Plant_` 系特殊植物、缺 `grow_phases` 走兜底）。
+
+`asset_name` 以 `Plant_` 开头的是特殊玩法植物，官方本身不发 `seed_id`，脚本不会把它算成缺口。
+
+完整对齐流程见 [官方资源对齐手册](official-asset-alignment.md)。
 
 ## 协议抓包分析
 
