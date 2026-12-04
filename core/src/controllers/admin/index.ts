@@ -24,6 +24,7 @@ const { mountSystemUpdateRoutes } = require('./system-update-routes');
 const { readWebBuildInfo } = require('./web-version');
 const { mountWxLoginRoutes } = require('./wx-login-routes');
 const { mountQqLoginRoutes } = require('./qq-login-routes');
+const { mountGiftCodeRoutes } = require('./giftcode-routes');
 const {
     setupSocketIO,
     emitRealtimeStatus: _emitStatus,
@@ -140,6 +141,7 @@ function startAdminServer(dataProvider: any): void {
     mountActivityCenterRoutes(app, ctx);
     mountCommerceRoutes(app, ctx);
     mountSystemUpdateRoutes(app, ctx);
+    mountGiftCodeRoutes(app, ctx);
 
     // SPA fallback
     app.get('*', (req: any, res: any) => {
