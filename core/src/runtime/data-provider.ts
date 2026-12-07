@@ -393,6 +393,11 @@ function createDataProvider(options: DataProviderOptions) {
                 'autoAcceptHarvestStealEnabled',
                 'autoAcceptHarvestStealHarvest',
                 'autoAcceptHarvestStealSteal',
+                // 好友道具自动投放（上游 bef9b146 新增，saveSettings 白名单漏了这三项，
+                // 导致前端保存后配置被丢弃、界面回显为空。此处补上。）
+                'friendItemAutoPlaceGids',
+                'friendItemAutoPlaceItemIds',
+                'friendItemAutoPlaceIntervalMinutes',
             ]) {
                 copyIfPresent(key);
             }
