@@ -63,6 +63,7 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         friend_help: true,
         friend_bad: true,
         friend_help_protect_dog_ignore_exp_limit: true,
+        friend_item_auto_place: false,
         task: true,
         fertilizer_gift: false,
         fertilizer_buy_organic: false,
@@ -118,6 +119,9 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
     knownFriendGidSyncCooldownSec: DEFAULT_KNOWN_FRIEND_GID_SYNC_COOLDOWN_SEC,
     friendsListCacheTtlSec: DEFAULT_FRIENDS_LIST_CACHE_TTL_SEC,
     friendBlacklist: [],
+    friendItemAutoPlaceGids: [],
+    friendItemAutoPlaceItemIds: [],
+    friendItemAutoPlaceIntervalMinutes: 30,
     ranchFriendBlacklist: [],
     plantBlacklist: [
         20002,
@@ -174,6 +178,12 @@ function normalizeFriendsListCacheTtlSec(input: unknown, fallback: number = DEFA
     const value = Number.parseInt(input as string, 10);
     const base = Number.isFinite(value) ? value : fallback;
     return Math.max(10, Math.min(INTERVAL_MAX_SEC, base));
+}
+
+function normalizeFriendItemAutoPlaceIntervalMinutes(input: unknown, fallback: number = DEFAULT_ACCOUNT_CONFIG.friendItemAutoPlaceIntervalMinutes): number {
+    const value = Number.parseInt(input as string, 10);
+    const base = Number.isFinite(value) ? value : fallback;
+    return Math.max(1, Math.min(1440, base));
 }
 
 function normalizeEmailClaimHour(input: unknown, fallback: number = DEFAULT_ACCOUNT_CONFIG.emailClaimHour): number {
@@ -318,6 +328,9 @@ function cloneAccountConfig(base: Partial<AccountConfig> = DEFAULT_ACCOUNT_CONFI
 
     const knownFriendGids = normalizeKnownFriendGids(base.knownFriendGids);
     const knownFriendGidSyncCooldownSec = normalizeKnownFriendGidSyncCooldownSec(base.knownFriendGidSyncCooldownSec);
+    const friendItemAutoPlaceGids = normalizeKnownFriendGids(base.friendItemAutoPlaceGids);
+    const friendItemAutoPlaceItemIds = normalizeKnownFriendGids(base.friendItemAutoPlaceItemIds);
+    const friendItemAutoPlaceIntervalMinutes = normalizeFriendItemAutoPlaceIntervalMinutes(base.friendItemAutoPlaceIntervalMinutes);
     const friendsListCacheTtlSec = normalizeFriendsListCacheTtlSec(base.friendsListCacheTtlSec);
 
     const rawPlantBlacklist: number[] = Array.isArray(base.plantBlacklist) ? base.plantBlacklist : [];
@@ -332,6 +345,9 @@ function cloneAccountConfig(base: Partial<AccountConfig> = DEFAULT_ACCOUNT_CONFI
         knownFriendGidSyncCooldownSec,
         friendsListCacheTtlSec,
         friendBlacklist: rawBlacklist.map(Number).filter(n => Number.isFinite(n) && n > 0),
+        friendItemAutoPlaceGids,
+        friendItemAutoPlaceItemIds,
+        friendItemAutoPlaceIntervalMinutes,
         ranchFriendBlacklist: rawRanchFriendBlacklist.map(Number).filter(n => Number.isFinite(n) && n > 0),
         plantingStrategy: ALLOWED_PLANTING_STRATEGIES.includes(String(base.plantingStrategy || '') as PlantingStrategy)
             ? String(base.plantingStrategy) as PlantingStrategy
@@ -450,6 +466,18 @@ function normalizeAccountConfig(input: unknown, fallback: AccountConfig = accoun
 
     if (Array.isArray(src.plantBlacklist)) {
         cfg.plantBlacklist = src.plantBlacklist.map(Number).filter((n: number) => Number.isFinite(n) && n > 0);
+    }
+
+    if (Array.isArray(src.friendItemAutoPlaceGids)) {
+        cfg.friendItemAutoPlaceGids = normalizeKnownFriendGids(src.friendItemAutoPlaceGids);
+    }
+
+    if (Array.isArray(src.friendItemAutoPlaceItemIds)) {
+        cfg.friendItemAutoPlaceItemIds = normalizeKnownFriendGids(src.friendItemAutoPlaceItemIds);
+    }
+
+    if (src.friendItemAutoPlaceIntervalMinutes !== undefined && src.friendItemAutoPlaceIntervalMinutes !== null) {
+        cfg.friendItemAutoPlaceIntervalMinutes = normalizeFriendItemAutoPlaceIntervalMinutes(src.friendItemAutoPlaceIntervalMinutes);
     }
 
     if (src.stealDelaySeconds !== undefined && src.stealDelaySeconds !== null) {

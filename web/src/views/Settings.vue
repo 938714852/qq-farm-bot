@@ -917,6 +917,7 @@ const localAutomationSettings = ref({
     friend_bad: true,
     friend_help_exp_limit: false,
     friend_help_protect_dog_ignore_exp_limit: true,
+    friend_item_auto_place: false,
     fertilizer_gift: false,
     fertilizer_buy_organic: false,
     fertilizer_buy_normal: false,
@@ -946,6 +947,9 @@ const localAutomationSettings = ref({
   autoAcceptHarvestStealEnabled: true,
   autoAcceptHarvestStealHarvest: 8,
   autoAcceptHarvestStealSteal: 1,
+  friendItemAutoPlaceGids: [] as number[],
+  friendItemAutoPlaceItemIds: [] as number[],
+  friendItemAutoPlaceIntervalMinutes: 30,
 })
 
 const fertilizerOptions = [
@@ -975,6 +979,7 @@ function syncLocalAutomationSettings() {
         friend_bad: false,
         friend_help_exp_limit: false,
         friend_help_protect_dog_ignore_exp_limit: true,
+        friend_item_auto_place: false,
         fertilizer_gift: false,
         fertilizer_buy_organic: false,
         fertilizer_buy_normal: false,
@@ -1009,6 +1014,7 @@ function syncLocalAutomationSettings() {
         friend_bad: false,
         friend_help_exp_limit: false,
         friend_help_protect_dog_ignore_exp_limit: true,
+        friend_item_auto_place: false,
         fertilizer_gift: false,
         fertilizer_buy_organic: false,
         fertilizer_buy_normal: false,
@@ -1039,6 +1045,9 @@ function syncLocalAutomationSettings() {
     if (localAutomationSettings.value.automation.show_manual_fertilizer === undefined) {
       localAutomationSettings.value.automation.show_manual_fertilizer = true
     }
+    if (localAutomationSettings.value.automation.friend_item_auto_place === undefined) {
+      localAutomationSettings.value.automation.friend_item_auto_place = false
+    }
     localAutomationSettings.value.fertilizerBuyOrganicCount = settings.value.fertilizerBuyOrganicCount ?? 10
     localAutomationSettings.value.fertilizerBuyOrganicThresholdHours = settings.value.fertilizerBuyOrganicThresholdHours ?? 10
     localAutomationSettings.value.fertilizerBuyNormalCount = settings.value.fertilizerBuyNormalCount ?? 10
@@ -1050,6 +1059,9 @@ function syncLocalAutomationSettings() {
     localAutomationSettings.value.autoAcceptHarvestStealEnabled = settings.value.autoAcceptHarvestStealEnabled ?? true
     localAutomationSettings.value.autoAcceptHarvestStealHarvest = settings.value.autoAcceptHarvestStealHarvest ?? 8
     localAutomationSettings.value.autoAcceptHarvestStealSteal = settings.value.autoAcceptHarvestStealSteal ?? 1
+    localAutomationSettings.value.friendItemAutoPlaceGids = [...(settings.value.friendItemAutoPlaceGids ?? [])]
+    localAutomationSettings.value.friendItemAutoPlaceItemIds = [...(settings.value.friendItemAutoPlaceItemIds ?? [])]
+    localAutomationSettings.value.friendItemAutoPlaceIntervalMinutes = settings.value.friendItemAutoPlaceIntervalMinutes ?? 30
     savedAutomationSnapshot.value = JSON.stringify(localAutomationSettings.value)
   }
 }
