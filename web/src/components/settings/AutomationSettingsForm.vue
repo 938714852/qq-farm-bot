@@ -562,7 +562,7 @@ function updateRanchFeedPercent(key: string, value?: string | number | null) {
                 <BaseInput v-model.number="settings.friendItemAutoPlaceIntervalMinutes" type="number" min="1" max="1440" class="w-24" />
               </div>
               <p class="text-xs text-gray-500 dark:text-gray-400">
-                只投给选中的好友（黑名单优先）。撞「同时在场上限」只会跳过并记日志，不会替对方清理；道具从自己背包扣除，请确认库存充足。
+                只投给选中的好友（白名单优先）。撞「同时在场上限」只会跳过并记日志，不会替对方清理；道具从自己背包扣除，请确认库存充足。
               </p>
             </div>
           </div>
